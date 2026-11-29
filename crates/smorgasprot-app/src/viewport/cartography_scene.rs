@@ -425,7 +425,7 @@ fn paint_gpu_scene(
         let mut cols: [Vec<Color32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         let mut alphas: [f32; 3] = [0.0, 0.0, 0.0];
 
-        for_each_edge(cx, |e, color, alpha, width_pt| {
+        for_each_edge(cx, selection, |e, color, alpha, width_pt| {
             let bucket = if e.is_cross_interface {
                 2
             } else if cx.ds.node(e.a).map_or(InterfaceSide::SideA, |n| n.side) == InterfaceSide::SideA {
@@ -467,7 +467,7 @@ fn paint_gpu_scene(
     } else {
         let edge_alpha_mul = edge_pres.alphas.fill;
         if edge_alpha_mul > MIN_DRAW_ALPHA {
-            for_each_edge(cx, |e, color, alpha, width_pt| {
+            for_each_edge(cx, selection, |e, color, alpha, width_pt| {
                 let off = cam_step * if e.is_cross_interface { 8.0 } else { 7.0 };
                 line_draws.push(GpuLineDraw {
                     a: local_nodes[e.a.0 as usize] + off,
@@ -746,7 +746,7 @@ fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) -> Op
     }
     let edge_alpha_mul = cx.s.edges.presentation.alphas.fill;
     if edge_alpha_mul > MIN_DRAW_ALPHA {
-        for_each_edge(cx, |e, color, alpha, width| {
+        for_each_edge(cx, selection, |e, color, alpha, width| {
             let stroke = Stroke::new(width, palette::with_alpha(color, alpha * edge_alpha_mul));
             let (a, b) = (nodes[e.a.0 as usize], nodes[e.b.0 as usize]);
             list.segment(a.0, b.0, 0.5 * (a.1 + b.1), stroke);
@@ -892,7 +892,7 @@ fn for_each_territory(
 }
 
 /// Contact edges — first-shell springs within a side, and cross-interface contacts.
-fn for_each_edge(cx: &Ctx, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f32)) {
+fn for_each_edge(cx: &Ctx, selection: &Selection, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f32)) {
     if !cx.s.edges.visible {
         return;
     }
@@ -905,6 +905,7 @@ fn for_each_edge(cx: &Ctx, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f3
         return;
     }
     let cross_alpha = cx.s.side_a_alpha.value.min(cx.s.side_b_alpha.value);
+    let active_atom = selection.hovered_atom.or(selection.selected_atom);
 
     for e in &cx.iface.map.edges {
         if e.is_cross_interface {
@@ -924,6 +925,18 @@ fn for_each_edge(cx: &Ctx, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f3
         if !kind_allowed {
             continue;
         }
+        if !cx.s.edges.show_flattening_vdw
+            && e.kind == smorgasprot_core::EdgeKind::VanDerWaalsContact
+            && let Some(complex) = &cx.ds.complex
+            && let (Some(na), Some(nb)) = (cx.ds.node(e.a), cx.ds.node(e.b))
+            && let (Some(aa), Some(ab)) = (
+                complex.atoms.get(na.global_atom.0 as usize),
+                complex.atoms.get(nb.global_atom.0 as usize),
+            )
+            && (aa.residue_idx == ab.residue_idx || e.dist_3d_a > aa.vdw_radius_a + ab.vdw_radius_a + 0.5)
+        {
+            continue;
+        }
         let alpha = if e.is_cross_interface {
             cross_alpha
         } else {
@@ -933,7 +946,7 @@ fn for_each_edge(cx: &Ctx, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f3
         if alpha <= MIN_INTERACTIVE_ALPHA {
             continue;
         }
-        let color = lenses::edge_stroke_color(
+        let mut color = lenses::edge_stroke_color(
             e,
             &cx.iface.map.nodes,
             color_lens,
@@ -953,9 +966,19 @@ fn for_each_edge(cx: &Ctx, mut emit: impl FnMut(&InterfaceEdge, Color32, f32, f3
         if width <= 0.0 {
             continue;
         }
+        let is_connected = active_atom.is_some_and(|ga| {
+            cx.iface.map.nodes.get(e.a.0 as usize).is_some_and(|n| n.global_atom == ga)
+                || cx.iface.map.nodes.get(e.b.0 as usize).is_some_and(|n| n.global_atom == ga)
+        });
         let (width_scale, alpha_scale) =
             if e.is_cross_interface { (1.0, CROSS_ARC_ALPHA_SCALE) } else { (INTRA_EDGE_WIDTH_SCALE, INTRA_EDGE_ALPHA_SCALE) };
-        emit(e, color, alpha * alpha_scale, width * width_scale);
+        let (eff_alpha, eff_width) = if is_connected {
+            color = palette::highlight(color);
+            (alpha.max(0.95), width * width_scale * cx.s.edges.width_scale * 1.6)
+        } else {
+            (alpha * alpha_scale, width * width_scale * cx.s.edges.width_scale)
+        };
+        emit(e, color, eff_alpha, eff_width);
     }
 }
 

@@ -13,7 +13,7 @@ pub const GROUP_A_NAME: &str = "Group A";
 pub const GROUP_B_NAME: &str = "Group B";
 
 /// What to load: a structure file and which chains form each side of the interface.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DatasetSpec {
     pub id: String,
     pub title: String,

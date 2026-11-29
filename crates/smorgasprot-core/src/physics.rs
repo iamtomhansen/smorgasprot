@@ -109,7 +109,9 @@ pub fn classify_pair_edge(
     }
 
     if !one_bond_removed {
-        if let Some(overlap_a) = check_steric_clash(atom_a, atom_b, dist_a, p) {
+        if res_a.idx != res_b.idx
+            && let Some(overlap_a) = check_steric_clash(atom_a, atom_b, dist_a, p)
+        {
             return Some((EdgeKind::Clash, overlap_a));
         }
 

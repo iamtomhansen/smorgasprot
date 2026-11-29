@@ -50,9 +50,9 @@ impl InterfaceCriterion {
         Self::Proximity { cutoff_a: Self::DEFAULT_PROXIMITY_A }
     }
 
-    /// Standard ΔSASA criterion, with proximity retaining boundary contacts whose burial is low.
+    /// Standard ΔSASA criterion (≥ 0.15 Å² buried upon binding).
     pub fn defaults() -> Vec<Self> {
-        vec![Self::buried_sasa(), Self::proximity()]
+        vec![Self::buried_sasa()]
     }
 
     #[inline]

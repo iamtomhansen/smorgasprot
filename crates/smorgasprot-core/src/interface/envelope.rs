@@ -18,25 +18,26 @@
 //!   https://doi.org/10.1002/bip.360250705
 //! - Lawrence, M. C., Colman, P. M. (1993). Shape complementarity at protein/protein interfaces.
 //!   https://doi.org/10.1006/jmbi.1993.1648
-//!
+//! 
 //! ## TODO
-//! - Add a spatial grid acceleration if `envelope_mesh` vertex counts exceed a few thousand.
+//! - Could split the single envelope mesh into two meshes? That would also eliminate repartitioning
+//! vertices in the shape complementarity function.
 
 use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::AtomNode;
 use crate::model::{ComplexStructure, SurfaceMesh};
 use glam::Vec3;
 
-/// Extracts the 3D two-sided interface contact envelope mesh by duplicating in-place the contact
-/// surface triangles from `SideA` and `SideB` chain surface meshes that touch interfacial atoms.
-pub fn extract_interface_envelope_mesh(
+/// Extracts the 3D SideA and SideB interface contact envelope meshes by duplicating in-place
+/// the contact surface triangles from chain surface meshes that touch interfacial atoms.
+pub fn extract_interface_envelope_meshes(
     chain_meshes: &[SurfaceMesh],
     complex: &ComplexStructure,
     partition: &InterfacePartition,
     nodes: &[AtomNode],
-) -> SurfaceMesh {
+) -> (SurfaceMesh, SurfaceMesh) {
     if chain_meshes.is_empty() || nodes.is_empty() {
-        return SurfaceMesh::default();
+        return (SurfaceMesh::default(), SurfaceMesh::default());
     }
 
     let mut is_interfacial = vec![false; complex.atoms.len()];
@@ -47,7 +48,8 @@ pub fn extract_interface_envelope_mesh(
         }
     }
 
-    let mut envelope = SurfaceMesh::default();
+    let mut env_a = SurfaceMesh::default();
+    let mut env_b = SurfaceMesh::default();
     let atom_sides = partition.atom_sides(complex);
 
     for (c_idx, chain_mesh) in chain_meshes.iter().enumerate() {
@@ -55,11 +57,17 @@ pub fn extract_interface_envelope_mesh(
             continue;
         }
         let chain = &complex.chains[c_idx];
-        let has_assigned = (chain.atom_range.0..chain.atom_range.1)
-            .any(|a| atom_sides.get(a as usize).is_some_and(|s| s.is_assigned()));
-        if !has_assigned {
+        let chain_side = (chain.atom_range.0..chain.atom_range.1)
+            .filter_map(|a| atom_sides.get(a as usize).copied())
+            .find(|s| s.is_assigned());
+        let Some(side) = chain_side else {
             continue;
-        }
+        };
+        let out = match side {
+            InterfaceSide::SideA => &mut env_a,
+            InterfaceSide::SideB => &mut env_b,
+            InterfaceSide::None => continue,
+        };
 
         let mut local_remap = vec![u32::MAX; chain_mesh.vertices.len()];
 
@@ -84,80 +92,80 @@ pub fn extract_interface_envelope_mesh(
                 let get_or_insert = |v_idx: usize,
                                      remap: &mut [u32],
                                      mesh: &SurfaceMesh,
-                                     out: &mut SurfaceMesh|
+                                     dst: &mut SurfaceMesh|
                  -> u32 {
                     if remap[v_idx] != u32::MAX {
                         return remap[v_idx];
                     }
-                    let new_idx = out.vertices.len() as u32;
-                    out.vertices.push(mesh.vertices[v_idx]);
-                    out.normals.push(mesh.normals[v_idx]);
-                    out.nearest_atom.push(mesh.nearest_atom[v_idx]);
+                    let new_idx = dst.vertices.len() as u32;
+                    dst.vertices.push(mesh.vertices[v_idx]);
+                    dst.normals.push(mesh.normals[v_idx]);
+                    dst.nearest_atom.push(mesh.nearest_atom[v_idx]);
                     remap[v_idx] = new_idx;
                     new_idx
                 };
 
-                let v0 = get_or_insert(u0, &mut local_remap, chain_mesh, &mut envelope);
-                let v1 = get_or_insert(u1, &mut local_remap, chain_mesh, &mut envelope);
-                let v2 = get_or_insert(u2, &mut local_remap, chain_mesh, &mut envelope);
-                envelope.triangles.push([v0, v1, v2]);
+                let v0 = get_or_insert(u0, &mut local_remap, chain_mesh, out);
+                let v1 = get_or_insert(u1, &mut local_remap, chain_mesh, out);
+                let v2 = get_or_insert(u2, &mut local_remap, chain_mesh, out);
+                out.triangles.push([v0, v1, v2]);
             }
         }
     }
 
-    envelope
+    (env_a, env_b)
 }
 
 /// Computes Lawrence & Colman (1993) shape complementarity `S_c ∈ [-1, 1]` on `envelope`.
 ///
 /// Uses the canonical Gaussian distance weight `w = 0.5 Å⁻²` and returns the median of
 /// `S = (n_A · (-n_B)) * exp(-w * d²)` across `SideA → SideB` and `SideB → SideA` vertex pairs.
-pub fn compute_shape_complementarity(
-    envelope: &SurfaceMesh,
-    complex: &ComplexStructure,
-    partition: &InterfacePartition,
-) -> f32 {
+/// 
+/// Uses a [`crate::spatial::SpatialGrid`] to drop O(N²) nearest-neighbor searches to O(N).
+pub fn compute_shape_complementarity(envelope_a: &SurfaceMesh, envelope_b: &SurfaceMesh) -> f32 {
+    /// Canonical Lawrence & Colman (1993) Gaussian distance decay weight (Å⁻²).
     const W_DECAY: f32 = 0.5;
-    if envelope.vertices.is_empty() {
+    /// Beyond `5.0 Å`, `exp(-0.5 * 25) < 4e-6`, so opposing vertices contribute `0.0`.
+    const SC_CUTOFF_A: f32 = 5.0;
+    if envelope_a.vertices.is_empty() || envelope_b.vertices.is_empty() {
         return 0.0;
     }
 
-    // 1. Partition envelope vertices into SideA and SideB using their nearest atom.
-    let atom_sides = partition.atom_sides(complex);
-    let mut side_a: Vec<(Vec3, Vec3)> = Vec::new();
-    let mut side_b: Vec<(Vec3, Vec3)> = Vec::new();
+    let collect_side = |mesh: &SurfaceMesh| -> Vec<(Vec3, Vec3)> {
+        mesh.vertices
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let n = Vec3::from(mesh.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0])).normalize_or_zero();
+                (Vec3::from(v), n)
+            })
+            .collect()
+    };
 
-    for i in 0..envelope.vertices.len() {
-        let a_idx = envelope.nearest_atom.get(i).map_or(usize::MAX, |g| g.0 as usize);
-        let side = atom_sides.get(a_idx).copied().unwrap_or(InterfaceSide::None);
-        let pos = Vec3::from(envelope.vertices[i]);
-        let norm = Vec3::from(envelope.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]))
-            .normalize_or_zero();
-        match side {
-            InterfaceSide::SideA => side_a.push((pos, norm)),
-            InterfaceSide::SideB => side_b.push((pos, norm)),
-            InterfaceSide::None => {}
-        }
-    }
+    let side_a = collect_side(envelope_a);
+    let side_b = collect_side(envelope_b);
 
-    if side_a.is_empty() || side_b.is_empty() {
-        return 0.0;
-    }
-
-    // 2. Score each vertex against its nearest opposing-side vertex.
+    // 1. Score each vertex against its nearest opposing-side vertex via SpatialGrid.
     let mut scores = Vec::with_capacity(side_a.len() + side_b.len());
     let mut score_against = |src: &[(Vec3, Vec3)], dst: &[(Vec3, Vec3)]| {
+        let mut grid = crate::spatial::SpatialGrid::new(SC_CUTOFF_A);
+        for (idx, &(pb, _)) in dst.iter().enumerate() {
+            grid.insert(idx as u32, pb.to_array());
+        }
         for &(pa, na) in src {
             let mut best_d2 = f32::INFINITY;
             let mut best_nb = Vec3::ZERO;
-            for &(pb, nb) in dst {
-                let d2 = pa.distance_squared(pb);
+            grid.query_radius(pa.to_array(), SC_CUTOFF_A, |id, _pos, d2| {
                 if d2 < best_d2 {
                     best_d2 = d2;
-                    best_nb = nb;
+                    best_nb = dst[id as usize].1;
                 }
-            }
-            let s = na.dot(-best_nb) * (-W_DECAY * best_d2).exp();
+            });
+            let s = if best_d2.is_finite() {
+                na.dot(-best_nb) * (-W_DECAY * best_d2).exp()
+            } else {
+                0.0
+            };
             scores.push(s.clamp(-1.0, 1.0));
         }
     };
@@ -165,7 +173,7 @@ pub fn compute_shape_complementarity(
     score_against(&side_a, &side_b);
     score_against(&side_b, &side_a);
 
-    // 3. Return the median of the combined S distribution.
+    // 2. Return the median of the combined S distribution.
     scores.sort_unstable_by(|a, b| a.total_cmp(b));
     let mid = scores.len() / 2;
     if scores.len() % 2 == 1 {

@@ -7,6 +7,7 @@ pub mod preferences;
 mod slice_controls;
 pub mod status_bar;
 pub mod top_bar;
+pub mod welcome;
 mod widgets;
 
 use crate::dataset::ViewerDataset;

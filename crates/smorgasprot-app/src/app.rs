@@ -120,6 +120,18 @@ impl SmorgasprotApp {
                     self.start_load(ctx, paths);
                 }
             }
+            Action::LoadExample(spec) => {
+                let label = format!("Loading {}…", spec.id);
+                let analysis = self.config.analysis.clone();
+                self.jobs.spawn(ctx, label, move || {
+                    let started = std::time::Instant::now();
+                    let loaded = loader::load(&spec, &analysis)?;
+                    Ok(JobOutput::Opened {
+                        datasets: vec![loaded.dataset],
+                        elapsed: started.elapsed(),
+                    })
+                });
+            }
             Action::ExportPng => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -417,8 +429,9 @@ impl eframe::App for SmorgasprotApp {
                 viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
             });
         } else {
+            let loading = self.jobs.is_busy();
             CentralPanel::default().show(ctx, |ui| {
-                ui.centered_and_justified(|ui| ui.label("No complex loaded. Pass a structure file on the command line."));
+                panels::welcome::show(ui, loading, &mut actions);
             });
         }
 

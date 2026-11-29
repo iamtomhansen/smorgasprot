@@ -58,17 +58,18 @@ pub fn build_interface_geometry(
     cavity_p: &CavityParams,
 ) -> InterfaceGeometry {
     let sheet_mesh = build_interface_sheet_mesh(complex, &map.nodes, &map.plane, sheet_p);
-    let envelope_mesh =
-        extract_interface_envelope_mesh(chain_meshes, complex, partition, &map.nodes);
+    let (envelope_mesh_a, envelope_mesh_b) =
+        extract_interface_envelope_meshes(chain_meshes, complex, partition, &map.nodes);
     let shape_complementarity_sc =
-        compute_shape_complementarity(&envelope_mesh, complex, partition);
+        compute_shape_complementarity(&envelope_mesh_a, &envelope_mesh_b);
     let negative_mesh = build_interface_negative_mesh(complex, &map.nodes, p);
     let void_volume_a3 = compute_mesh_volume_a3(&negative_mesh);
     let cavities = build_interface_cavities(complex, &map.nodes, p, cavity_p);
 
     InterfaceGeometry {
         sheet_mesh,
-        envelope_mesh,
+        envelope_mesh_a,
+        envelope_mesh_b,
         negative_mesh,
         void_volume_a3,
         shape_complementarity_sc,

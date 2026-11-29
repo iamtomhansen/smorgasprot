@@ -140,6 +140,7 @@ pub struct EdgeLayerStyle {
     pub visible: bool,
     pub color: VisualChannel<EdgeColorLens, Color32>,
     pub width: VisualChannel<EdgeWidthLens, f32>,
+    pub width_scale: f32,
     pub presentation: PresentationStyle<RibbonStyle>,
     pub show_intra: bool,
     pub show_cross: bool,
@@ -148,6 +149,8 @@ pub struct EdgeLayerStyle {
     pub show_salt_bridge: bool,
     pub show_clash: bool,
     pub show_vdw: bool,
+    /// When false, hides intra-residue and distant (> r_vdw_a + r_vdw_b + 0.5 Å) vdW scaffolding edges.
+    pub show_flattening_vdw: bool,
 }
 
 impl Default for EdgeLayerStyle {
@@ -156,6 +159,7 @@ impl Default for EdgeLayerStyle {
             visible: true,
             color: VisualChannel::new(EdgeColorLens::InteractionKind, Color32::from_rgb(135, 206, 250)),
             width: VisualChannel::new(EdgeWidthLens::InteractionKind, 1.5),
+            width_scale: 1.0,
             presentation: Self::default_presentation(),
             show_intra: true,
             show_cross: true,
@@ -164,6 +168,7 @@ impl Default for EdgeLayerStyle {
             show_salt_bridge: true,
             show_clash: true,
             show_vdw: true,
+            show_flattening_vdw: false,
         }
     }
 }
@@ -184,7 +189,7 @@ impl EdgeLayerStyle {
 
     pub fn channels_default(&self) -> bool {
         let d = Self::default();
-        self.color == d.color && self.width == d.width
+        self.color == d.color && self.width == d.width && (self.width_scale - d.width_scale).abs() < 1e-3
     }
 
     pub fn filters_default(&self) -> bool {
@@ -196,12 +201,14 @@ impl EdgeLayerStyle {
             && self.show_salt_bridge == d.show_salt_bridge
             && self.show_clash == d.show_clash
             && self.show_vdw == d.show_vdw
+            && self.show_flattening_vdw == d.show_flattening_vdw
     }
 
     pub fn reset_channels(&mut self) {
         let d = Self::default();
         self.color = d.color;
         self.width = d.width;
+        self.width_scale = d.width_scale;
     }
 
     pub fn reset_filters(&mut self) {
@@ -213,6 +220,7 @@ impl EdgeLayerStyle {
         self.show_salt_bridge = d.show_salt_bridge;
         self.show_clash = d.show_clash;
         self.show_vdw = d.show_vdw;
+        self.show_flattening_vdw = d.show_flattening_vdw;
     }
 
     pub fn reset(&mut self) {
@@ -314,7 +322,7 @@ impl Default for CartographyViewSettings {
             sheet,
             sheet_color: SheetColorMode::default(),
             sheet_fixed_color: Color32::from_rgb(148, 163, 184),
-            contour_sheet_blend: 0.90,
+            contour_sheet_blend: 0.50,
             side_a_on_top: true,
         }
     }

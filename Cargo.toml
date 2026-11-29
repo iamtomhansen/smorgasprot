@@ -20,8 +20,5 @@ serde_json = "1.0"
 pdbtbx = { version = "0.12", default-features = false, features = ["compression", "serde"] }
 smorgasprot-core = { path = "crates/smorgasprot-core" }
 
-[profile.dev]
-incremental = false
-
-[profile.test]
-incremental = false
+[profile.dev.package.smorgasprot-core]
+opt-level = 2

@@ -3,7 +3,7 @@
 //! ## Summary
 //! This is just a visualization layer tool. It draws borders around the 2D projections of residues
 //! and/or molecules in the interface map. [`compute_territory_contours`] is the main entry point,
-//! and it computes the model's [`ResidueTerritory`] s.
+//! and it computes the model's [`ResidueTerritory`]s.
 //! 
 //! ## Considerations
 //! The size of the contour is scaled by the buried surface area of each atom, giving a visual
@@ -20,6 +20,8 @@ use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane, ResidueTerritory};
 use crate::model::SurfaceMesh;
 use glam::{Vec2, Vec3};
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, VecDeque};
 
 crate::param_group! {
     /// Padded, Voronoi-clipped residue territory contours on the 2D map.
@@ -38,21 +40,19 @@ crate::param_group! {
         smin_blend_a: f32 = 0.5, 0.0..=3.0, "Smoothing radius", "Å";
         /// Radius of capsules bridging bonded atoms (Å).
         #[desc = "Adds bridges of this width to keep multi-atom surface patches contiguous."]
-        bridge_capsule_radius_a: f32 = 0.2, 0.0..=2.0, "Territory bridge width", "Å";
+        bridge_capsule_radius_a: f32 = 0.1, 0.0..=2.0, "Territory bridge width", "Å";
         /// Inter-territory Voronoi gap (Å).
         #[desc = "Distance to enforce between neighbouring territories."]
         voronoi_gap_a: f32 = 0.1, 0.0..=1.0, "Inter-territory gap", "Å";
-        /// Resolution of the per-residue SDF grid (cells per side).
-        #[desc = "Resolution of the per-residue SDF grid (cells per side)."]
-        sdf_grid_res: usize = 36, 8..=128, "Per-residue SDF grid resolution", "";
-        /// Chaikin corner-cutting passes on each territory outline (0 = low-poly, 2 = ultra-smooth).
-        chaikin_passes: usize = 1, 0..=3, "Contour smoothing passes", "";
         /// Spacing of interior Steiner vertices inside each territory mesh (Å; 0 = boundary-only ear clipping).
         interior_mesh_step_a: f32 = 1.5, 0.0..=5.0, "Interior mesh spacing", "Å";
         /// Gaussian width for draping contours onto 3D atoms (Å).
         relief_drape_sigma_a: f32 = 1.85, 0.1..=5.0, "3D relief drape Gaussian width", "Å";
     }
 }
+
+/// Fixed Chaikin corner-cutting passes on each territory outline.
+const CHAIKIN_PASSES: usize = 1;
 
 /// An atom's 2D territory disc radius from its buried surface area and `sasa_padding_scale`.
 /// sasa_padding_scale of 0 = shrinkwrap, 1 = draw true ΔSASA.
@@ -74,21 +74,6 @@ fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
     a.min(b) - h * h * k * 0.25
 }
 
-/// Polynomial C^1 smooth maximum of two signed distances `a` and `b` with blend radius `k`.
-#[inline]
-fn smax_poly(a: f32, b: f32, k: f32) -> f32 {
-    -smin_poly(-a, -b, k)
-}
-
-/// Signed distance from point `p` to a 2D line-segment capsule `(a, b)` of radius `r`.
-#[inline]
-fn sd_capsule(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
-    let pa = p - a;
-    let ba = b - a;
-    let h = (pa.dot(ba) / ba.length_squared().max(1e-6)).clamp(0.0, 1.0);
-    (pa - ba * h).length() - r
-}
-
 /// Computes concave, smooth, non-overlapping 2D contours (`contour_uv`), 3D surface-draped
 /// relief contours (`contour_3d`), and pole-of-inaccessibility label centers (`label_center_uv`,
 /// `label_center_3d`) for all residue territories in an `InterfaceMap`.
@@ -100,29 +85,37 @@ pub fn compute_territory_contours(
     params: &ContourParams,
 ) {
     let n_terr = territories.len();
-    let res = params.sdf_grid_res;
+    if n_terr == 0 || nodes.is_empty() {
+        return;
+    }
+
     let origin = Vec3::from(plane.origin);
     let axis_u = Vec3::from(plane.axis_u);
     let axis_v = Vec3::from(plane.axis_v);
     let plane_normal = Vec3::from(plane.normal);
 
-    for t_idx in 0..n_terr {
-        let role = territories[t_idx].side;
-        // Collect (pos_uv, pad_radius, delta_3d) for each atom in this territory, where
-        // delta_3d = pos_3d - (origin + u * axis_u + v * axis_v) captures both the atom's
-        // 3D normal elevation (z-height) and its lateral relaxation displacement.
-        let my_atoms: Vec<(Vec2, f32, Vec3)> = territories[t_idx]
-            .member_atoms
-            .iter()
-            .map(|&a_idx| {
-                let n = &nodes[a_idx.0 as usize];
-                let uv = Vec2::from(n.pos_uv);
-                let flat_3d = origin + uv.x * axis_u + uv.y * axis_v;
-                let delta_3d = Vec3::from(n.pos_3d) - flat_3d;
-                (uv, atom_padding_radius_a(n.buried_sasa_a2, params), delta_3d)
-            })
-            .collect();
+    // Precompute per-territory atom lists and sides so every residue evaluates the exact same
+    // smooth SDF for itself and its neighbors (symmetric Voronoi: zero overlaps, uniform gap).
+    let terr_sides: Vec<_> = territories.iter().map(|t| t.side).collect();
+    let terr_atoms: Vec<Vec<(Vec2, f32, Vec3)>> = (0..n_terr)
+        .map(|t_idx| {
+            territories[t_idx]
+                .member_atoms
+                .iter()
+                .map(|&a_idx| {
+                    let n = &nodes[a_idx.0 as usize];
+                    let uv = Vec2::from(n.pos_uv);
+                    let flat_3d = origin + uv.x * axis_u + uv.y * axis_v;
+                    let delta_3d = Vec3::from(n.pos_3d) - flat_3d;
+                    (uv, atom_padding_radius_a(n.buried_sasa_a2, params), delta_3d)
+                })
+                .collect()
+        })
+        .collect();
 
+    for t_idx in 0..n_terr {
+        let role = terr_sides[t_idx];
+        let my_atoms = &terr_atoms[t_idx];
         if my_atoms.is_empty() {
             continue;
         }
@@ -130,45 +123,82 @@ pub fn compute_territory_contours(
         let centroid =
             my_atoms.iter().map(|&(p, _, _)| p).sum::<Vec2>() / (my_atoms.len() as f32);
 
-        // Build a minimal spanning tree of intra-residue bridges so all atoms of the residue
-        // stay topologically connected in a single contour without filling in concave C-bays.
-        let bridges = build_residue_spanning_bridges(&my_atoms);
+        // Collect nearby same-side OTHER residue territories (grouped per residue so smin_poly
+        // is evaluated identically on both sides of the Voronoi boundary).
+        let mut other_residues: Vec<&[(Vec2, f32, Vec3)]> = Vec::new();
+        let mut other_atoms_flat: Vec<(Vec2, f32)> = Vec::new();
+        for o_idx in 0..n_terr {
+            if o_idx == t_idx || terr_sides[o_idx] != role {
+                continue;
+            }
+            if terr_atoms[o_idx].iter().any(|&(p, _, _)| p.distance_squared(centroid) <= 625.0) {
+                other_residues.push(&terr_atoms[o_idx]);
+                for &(p, r, _) in &terr_atoms[o_idx] {
+                    other_atoms_flat.push((p, r));
+                }
+            }
+        }
 
-        // Collect nearby same-side atoms belonging to OTHER residue territories for weighted Voronoi clipping
-        let other_atoms: Vec<(Vec2, f32)> = nodes
-            .iter()
-            .filter(|n| n.side == role && n.territory.0 as usize != t_idx)
-            .map(|n| (Vec2::from(n.pos_uv), atom_padding_radius_a(n.buried_sasa_a2, params)))
-            .filter(|&(p, _)| p.distance_squared(centroid) <= 169.0)
-            .collect();
-
-        // Determine padded bounding box for the local Marching Squares SDF grid
+        // Determine padded bounding box and physical grid resolution (fine enough to resolve bridges).
         let mut min_bb = Vec2::splat(f32::INFINITY);
         let mut max_bb = Vec2::splat(f32::NEG_INFINITY);
-        for &(p, r, _) in &my_atoms {
+        for &(p, r, _) in my_atoms {
             let reach = r + params.smin_blend_a + 0.45;
             min_bb = min_bb.min(p - Vec2::splat(reach));
             max_bb = max_bb.max(p + Vec2::splat(reach));
         }
+        let target_step = if params.bridge_capsule_radius_a > 1e-4 {
+            (params.bridge_capsule_radius_a * 0.75).clamp(0.12, 0.25)
+        } else {
+            0.25
+        };
+        let span = (max_bb - min_bb).max_element().max(1.0);
+        let res = ((span / target_step).ceil() as usize + 1).clamp(32, 96);
 
         let step = (max_bb - min_bb) / ((res - 1) as f32);
         let mut sdf = vec![0.0_f32; res * res];
 
-        // Track the grid point with the deepest negative SDF value (Pole of Inaccessibility)
-        let mut best_poi_uv = centroid;
-        let mut min_sdf_val = f32::INFINITY;
-
+        // 1–2. Atom circles + symmetric smooth-field Voronoi clipping (no bridges yet).
         for iy in 0..res {
             for ix in 0..res {
                 let p = Vec2::new(
                     min_bb.x + (ix as f32) * step.x,
                     min_bb.y + (iy as f32) * step.y,
                 );
-                let val = evaluate_territory_sdf(p, &my_atoms, &bridges, &other_atoms, params);
-                sdf[iy * res + ix] = val;
+                sdf[iy * res + ix] = evaluate_clipped_atoms_sdf(p, my_atoms, &other_residues, params);
+            }
+        }
+
+        // 3–4. Flood-fill SDF to check contiguity; route bridges only for disconnected islands.
+        let bridges = if params.bridge_capsule_radius_a > 1e-4 {
+            route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &sdf, res, min_bb, step, params)
+        } else {
+            Vec::new()
+        };
+        if !bridges.is_empty() {
+            for iy in 0..res {
+                for ix in 0..res {
+                    let p = Vec2::new(
+                        min_bb.x + (ix as f32) * step.x,
+                        min_bb.y + (iy as f32) * step.y,
+                    );
+                    sdf[iy * res + ix] = union_bridges_sdf(sdf[iy * res + ix], p, &bridges, params);
+                }
+            }
+        }
+
+        // Track the grid point with the deepest negative SDF value (Pole of Inaccessibility).
+        let mut best_poi_uv = centroid;
+        let mut min_sdf_val = f32::INFINITY;
+        for iy in 0..res {
+            for ix in 0..res {
+                let val = sdf[iy * res + ix];
                 if val < min_sdf_val {
                     min_sdf_val = val;
-                    best_poi_uv = p;
+                    best_poi_uv = Vec2::new(
+                        min_bb.x + (ix as f32) * step.x,
+                        min_bb.y + (iy as f32) * step.y,
+                    );
                 }
             }
         }
@@ -176,9 +206,9 @@ pub fn compute_territory_contours(
         // Extract the closed counter-clockwise zero-contour loop via Marching Squares
         let raw_loop = extract_marching_squares_loop(&sdf, res, min_bb, step);
 
-        // Apply configurable Chaikin corner-cutting passes (0 = low-poly, 2 = ultra-smooth).
+        // Apply fixed Chaikin corner-cutting pass.
         let mut boundary = raw_loop;
-        for _ in 0..params.chaikin_passes.min(3) {
+        for _ in 0..CHAIKIN_PASSES {
             boundary = chaikin_smooth(&boundary);
         }
 
@@ -192,9 +222,9 @@ pub fn compute_territory_contours(
                 let mut x = min_bb.x + 0.5 * h;
                 while x < max_bb.x {
                     let pt = Vec2::new(x, y);
-                    if evaluate_territory_sdf(pt, &my_atoms, &bridges, &other_atoms, params) < margin
-                        && point_in_polygon(pt, &boundary)
-                    {
+                    let base_val = evaluate_clipped_atoms_sdf(pt, my_atoms, &other_residues, params);
+                    let full_val = union_bridges_sdf(base_val, pt, &bridges, params);
+                    if full_val < margin && point_in_polygon(pt, &boundary) {
                         mesh_uv.push(pt);
                     }
                     x += h;
@@ -217,7 +247,7 @@ pub fn compute_territory_contours(
 
         // Drape both to atomic centers (blend = 0.0) and onto the curved uv_mesh sheet (blend = 1.0).
         let drape_atoms = |uv: Vec2| -> [f32; 3] {
-            drape_uv_to_3d(uv, &my_atoms, origin, axis_u, axis_v, params).to_array()
+            drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params).to_array()
         };
         let drape_sheet = |uv: Vec2| -> [f32; 3] {
             if let Some((sheet_mesh, sheet_uv)) = sheet {
@@ -245,87 +275,324 @@ pub fn compute_territory_contours(
     }
 }
 
-/// Evaluates the Voronoi-clipped concave smooth-union signed distance phi(x) at 2D point `p`.
-/// Negative inside the territory, zero on the boundary, positive outside.
-fn evaluate_territory_sdf(
+/// Smooth `smin_poly` union of a single residue's atom discs at `p`.
+#[inline]
+fn residue_smooth_sdf(p: Vec2, atoms: &[(Vec2, f32, Vec3)], blend_a: f32) -> f32 {
+    let mut d = f32::INFINITY;
+    for &(c, r, _) in atoms {
+        let sd = p.distance(c) - r;
+        d = if d.is_infinite() { sd } else { smin_poly(d, sd, blend_a) };
+    }
+    d
+}
+
+/// Evaluates the Voronoi-clipped smooth union of `my_atoms` against `other_residues` (no bridges).
+/// Because both `S_my` and each `S_other` are evaluated with the exact same `smin_poly` blend,
+/// territories are guaranteed disjoint with a uniform `voronoi_gap_a` separation at any smoothing radius.
+fn evaluate_clipped_atoms_sdf(
     p: Vec2,
     my_atoms: &[(Vec2, f32, Vec3)],
-    bridges: &[(Vec2, Vec2)],
-    other_atoms: &[(Vec2, f32)],
+    other_residues: &[&[(Vec2, f32, Vec3)]],
     params: &ContourParams,
 ) -> f32 {
-    // 1. Smooth union of our residue's ΔSASA-scaled atom circles + spanning-tree bridges.
-    let mut d_my = f32::INFINITY;
-    for &(c, r, _) in my_atoms {
-        let sd = p.distance(c) - r;
-        d_my = if d_my.is_infinite() {
-            sd
-        } else {
-            smin_poly(d_my, sd, params.smin_blend_a)
-        };
+    let s_my = residue_smooth_sdf(p, my_atoms, params.smin_blend_a);
+    if s_my > 0.5 || other_residues.is_empty() {
+        return s_my;
     }
 
-    for &(a, b) in bridges {
-        let sd_cap = sd_capsule(p, a, b, params.bridge_capsule_radius_a);
-        d_my = smin_poly(d_my, sd_cap, params.smin_blend_a * 0.7);
-    }
-
-    // Fast exit if already well outside our own smooth union or if no neighbor exists.
-    if d_my > 0.5 || other_atoms.is_empty() {
-        return d_my;
-    }
-
-    // 2. Smooth SDF Voronoi clipping against neighboring same-side residues:
-    //    `d_other` is the exact signed distance to neighboring residues' discs, so
-    //    `0.5 * (d_my - d_other + gap)` is C^1 continuous everywhere (zero switching seams)
-    //    and only clips where territories actually meet. `smax_poly` rounds corners cleanly.
-    let mut d_other = f32::INFINITY;
-    for &(other_pos, other_rad) in other_atoms {
-        let sd = p.distance(other_pos) - other_rad;
-        if sd < d_other {
-            d_other = sd;
+    let mut s_other = f32::INFINITY;
+    for &other_atoms in other_residues {
+        let so = residue_smooth_sdf(p, other_atoms, params.smin_blend_a);
+        if so < s_other {
+            s_other = so;
         }
     }
 
-    let voronoi_clip = 0.5 * (d_my - d_other + params.voronoi_gap_a);
-    let corner_blend = (0.35 * params.smin_blend_a).clamp(0.05, 0.35);
-    smax_poly(d_my, voronoi_clip, corner_blend)
+    let voronoi_clip = 0.5 * (s_my - s_other + params.voronoi_gap_a);
+    s_my.max(voronoi_clip)
 }
 
-/// Builds a Prim's minimal spanning tree of line segments connecting the atoms of a single residue
-/// so that multi-atom territories remain a single contiguous shape without bridging across concave C-bays.
-fn build_residue_spanning_bridges(atoms: &[(Vec2, f32, Vec3)]) -> Vec<(Vec2, Vec2)> {
-    let n = atoms.len();
+/// Signed distance to a finite oriented rectangle from `a` to `b` with half-width `hw`
+/// (flush at endpoints `a` and `b` so bridges do not bulge small atoms' circles).
+fn sd_box_segment(p: Vec2, a: Vec2, b: Vec2, hw: f32) -> f32 {
+    let ab = b - a;
+    let len = ab.length();
+    if len < 1e-5 {
+        return p.distance(a) - hw;
+    }
+    let dir = ab / len;
+    let perp = Vec2::new(-dir.y, dir.x);
+    let mid = 0.5 * (a + b);
+    let rel = p - mid;
+    let dx = rel.dot(dir).abs() - 0.5 * len;
+    let dy = rel.dot(perp).abs() - hw;
+    let outside = Vec2::new(dx.max(0.0), dy.max(0.0)).length();
+    let inside = dx.max(dy).min(0.0);
+    outside + inside
+}
+
+/// Unions rectangular bridge segments onto an already-clipped atom SDF without Voronoi clipping.
+/// Skipped when `bridge_capsule_radius_a <= 1e-4` and uses a bounded junction blend so
+/// `smin_blend_a` cannot bulge bridges into neighboring territories.
+fn union_bridges_sdf(mut d: f32, p: Vec2, bridges: &[(Vec2, Vec2)], params: &ContourParams) -> f32 {
+    let hw = params.bridge_capsule_radius_a;
+    if hw <= 1e-4 {
+        return d;
+    }
+    let k = hw.min(0.25);
+    for &(a, b) in bridges {
+        d = smin_poly(d, sd_box_segment(p, a, b, hw), k);
+    }
+    d
+}
+
+/// Checks atom contiguity via 2D SDF grid flood-fill and routes detour (or straight fallback)
+/// bridge segments only between disconnected atom islands.
+fn route_bridges_for_disconnected(
+    my_atoms: &[(Vec2, f32, Vec3)],
+    other_atoms: &[(Vec2, f32)],
+    sdf: &[f32],
+    res: usize,
+    min_bb: Vec2,
+    step: Vec2,
+    params: &ContourParams,
+) -> Vec<(Vec2, Vec2)> {
+    let n = my_atoms.len();
     if n <= 1 {
         return Vec::new();
     }
-    let mut in_tree = vec![false; n];
-    in_tree[0] = true;
-    let mut bridges = Vec::with_capacity(n - 1);
 
-    for _ in 0..(n - 1) {
-        let mut best_pair = (0, 0);
-        let mut best_d2 = f32::INFINITY;
-        for i in 0..n {
-            if !in_tree[i] {
-                continue;
-            }
-            for j in 0..n {
-                if in_tree[j] {
-                    continue;
-                }
-                let d2 = atoms[i].0.distance_squared(atoms[j].0);
-                if d2 < best_d2 {
-                    best_d2 = d2;
-                    best_pair = (i, j);
+    // 1. Flood-fill interior grid cells (`sdf < 0`) into connected components.
+    let mut comp = vec![u32::MAX; res * res];
+    let mut next_comp = 0u32;
+    let mut queue = VecDeque::new();
+    for start in 0..(res * res) {
+        if sdf[start] >= 0.0 || comp[start] != u32::MAX {
+            continue;
+        }
+        comp[start] = next_comp;
+        queue.push_back(start);
+        while let Some(idx) = queue.pop_front() {
+            let ix = idx % res;
+            let iy = idx / res;
+            for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
+                let nx = ix as isize + dx;
+                let ny = iy as isize + dy;
+                if nx >= 0 && nx < res as isize && ny >= 0 && ny < res as isize {
+                    let nidx = (ny as usize) * res + (nx as usize);
+                    if sdf[nidx] < 0.0 && comp[nidx] == u32::MAX {
+                        comp[nidx] = next_comp;
+                        queue.push_back(nidx);
+                    }
                 }
             }
         }
-        in_tree[best_pair.1] = true;
-        bridges.push((atoms[best_pair.0].0, atoms[best_pair.1].0));
+        next_comp += 1;
+    }
+
+    // 2. Assign each atom to its grid component (searching 3x3 neighborhood if on boundary).
+    let mut atom_comp = vec![0usize; n];
+    for (i, &(pos, _, _)) in my_atoms.iter().enumerate() {
+        let gx = ((pos.x - min_bb.x) / step.x.max(1e-4)).round().clamp(0.0, (res - 1) as f32) as usize;
+        let gy = ((pos.y - min_bb.y) / step.y.max(1e-4)).round().clamp(0.0, (res - 1) as f32) as usize;
+        let mut found = comp[gy * res + gx];
+        if found == u32::MAX {
+            'search: for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let nx = (gx as isize + dx).clamp(0, (res - 1) as isize) as usize;
+                    let ny = (gy as isize + dy).clamp(0, (res - 1) as isize) as usize;
+                    if comp[ny * res + nx] != u32::MAX {
+                        found = comp[ny * res + nx];
+                        break 'search;
+                    }
+                }
+            }
+        }
+        atom_comp[i] = if found == u32::MAX { next_comp as usize + i } else { found as usize };
+    }
+
+    // 3. Connect disconnected components via Prim's MST over component IDs.
+    let mut merged = vec![false; n];
+    let first_c = atom_comp[0];
+    for i in 0..n {
+        if atom_comp[i] == first_c {
+            merged[i] = true;
+        }
+    }
+
+    let mut bridges = Vec::new();
+    while let Some((best_i, best_j)) = (0..n)
+        .filter(|&i| merged[i])
+        .flat_map(|i| (0..n).filter(|&j| !merged[j]).map(move |j| (i, j)))
+        .min_by(|&(i1, j1), &(i2, j2)| {
+            let d1 = my_atoms[i1].0.distance_squared(my_atoms[j1].0);
+            let d2 = my_atoms[i2].0.distance_squared(my_atoms[j2].0);
+            d1.total_cmp(&d2)
+        })
+    {
+        let c_new = atom_comp[best_j];
+        for k in 0..n {
+            if atom_comp[k] == c_new {
+                merged[k] = true;
+            }
+        }
+        let a = my_atoms[best_i].0;
+        let b = my_atoms[best_j].0;
+        if let Some(poly) = detour_path_2d(a, b, other_atoms, params) {
+            for w in poly.windows(2) {
+                bridges.push((w[0], w[1]));
+            }
+        } else {
+            bridges.push((a, b));
+        }
     }
 
     bridges
+}
+
+#[derive(Copy, Clone, PartialEq)]
+struct GridNode {
+    cost: f32,
+    idx: usize,
+}
+impl Eq for GridNode {}
+impl Ord for GridNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.total_cmp(&self.cost)
+    }
+}
+impl PartialOrd for GridNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Attempts to route a 2D Dijkstra path from `a` to `b` through empty space outside `other_atoms`
+/// within a bounded detour budget; returns `None` if no detour exists so caller falls back to `(a, b)`.
+fn detour_path_2d(a: Vec2, b: Vec2, other_atoms: &[(Vec2, f32)], params: &ContourParams) -> Option<Vec<Vec2>> {
+    const CELL_A: f32 = 0.4;
+    const MAX_DETOUR_FACTOR: f32 = 2.5;
+    const MAX_DETOUR_ABS_A: f32 = 15.0;
+
+    let straight = a.distance(b);
+    if straight < CELL_A * 1.5 || other_atoms.is_empty() {
+        return None;
+    }
+    let max_len = (straight * MAX_DETOUR_FACTOR).min(MAX_DETOUR_ABS_A);
+    let pad = 4.0_f32;
+    let min_p = a.min(b) - Vec2::splat(pad);
+    let max_p = a.max(b) + Vec2::splat(pad);
+    let nx = (((max_p.x - min_p.x) / CELL_A).ceil() as usize + 1).clamp(4, 64);
+    let ny = (((max_p.y - min_p.y) / CELL_A).ceil() as usize + 1).clamp(4, 64);
+
+    let to_cell = |p: Vec2| -> (usize, usize) {
+        (
+            ((p.x - min_p.x) / CELL_A).round().clamp(0.0, (nx - 1) as f32) as usize,
+            ((p.y - min_p.y) / CELL_A).round().clamp(0.0, (ny - 1) as f32) as usize,
+        )
+    };
+    let (sx, sy) = to_cell(a);
+    let (gx, gy) = to_cell(b);
+    let start_idx = sy * nx + sx;
+    let goal_idx = gy * nx + gx;
+
+    let clearance = params.bridge_capsule_radius_a + params.voronoi_gap_a;
+    let mut passable = vec![true; nx * ny];
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let p = min_p + Vec2::new(ix as f32 * CELL_A, iy as f32 * CELL_A);
+            if p.distance(a) < 0.8 || p.distance(b) < 0.8 {
+                continue;
+            }
+            if other_atoms.iter().any(|&(op, orad)| p.distance(op) < orad + clearance) {
+                passable[iy * nx + ix] = false;
+            }
+        }
+    }
+
+    let mut dist = vec![f32::INFINITY; nx * ny];
+    let mut prev = vec![usize::MAX; nx * ny];
+    let mut heap = BinaryHeap::new();
+    dist[start_idx] = 0.0;
+    heap.push(GridNode { cost: 0.0, idx: start_idx });
+
+    while let Some(GridNode { cost, idx }) = heap.pop() {
+        if idx == goal_idx {
+            let mut path = Vec::new();
+            let mut cur = goal_idx;
+            while cur != usize::MAX {
+                let ix = cur % nx;
+                let iy = cur / nx;
+                path.push(min_p + Vec2::new(ix as f32 * CELL_A, iy as f32 * CELL_A));
+                cur = prev[cur];
+            }
+            path.reverse();
+            if let Some(first) = path.first_mut() {
+                *first = a;
+            }
+            if let Some(last) = path.last_mut() {
+                *last = b;
+            }
+            // String-pull via line-of-sight so straight runs become single clean segments (no knobs).
+            let mut pulled = vec![a];
+            let mut anchor = 0usize;
+            while anchor + 1 < path.len() {
+                let mut furthest = anchor + 1;
+                for cand in (anchor + 2)..path.len() {
+                    let pa = path[anchor];
+                    let pb = path[cand];
+                    let dist = pa.distance(pb);
+                    let steps = (dist / (CELL_A * 0.5)).ceil().max(1.0) as usize;
+                    let clear = (1..steps).all(|s| {
+                        let t = s as f32 / steps as f32;
+                        let p = pa.lerp(pb, t);
+                        if p.distance(a) < 0.8 || p.distance(b) < 0.8 {
+                            return true;
+                        }
+                        !other_atoms.iter().any(|&(op, orad)| p.distance(op) < orad + clearance)
+                    });
+                    if clear {
+                        furthest = cand;
+                    }
+                }
+                pulled.push(path[furthest]);
+                anchor = furthest;
+            }
+            return Some(pulled);
+        }
+        if cost > dist[idx] || cost > max_len {
+            continue;
+        }
+        let ix = idx % nx;
+        let iy = idx / nx;
+        for (dx, dy, step_len) in [
+            (-1isize, 0isize, CELL_A),
+            (1, 0, CELL_A),
+            (0, -1, CELL_A),
+            (0, 1, CELL_A),
+            (-1, -1, CELL_A * std::f32::consts::SQRT_2),
+            (1, -1, CELL_A * std::f32::consts::SQRT_2),
+            (-1, 1, CELL_A * std::f32::consts::SQRT_2),
+            (1, 1, CELL_A * std::f32::consts::SQRT_2),
+        ] {
+            let nx_i = ix as isize + dx;
+            let ny_i = iy as isize + dy;
+            if nx_i >= 0 && nx_i < nx as isize && ny_i >= 0 && ny_i < ny as isize {
+                let nidx = (ny_i as usize) * nx + (nx_i as usize);
+                if !passable[nidx] {
+                    continue;
+                }
+                let nd = cost + step_len;
+                if nd <= max_len && nd < dist[nidx] {
+                    dist[nidx] = nd;
+                    prev[nidx] = idx;
+                    heap.push(GridNode { cost: nd, idx: nidx });
+                }
+            }
+        }
+    }
+
+    None
 }
 
 /// Computes barycentric coordinates `(w0, w1, w2)` of `p` with respect to 2D triangle `(a, b, c)`

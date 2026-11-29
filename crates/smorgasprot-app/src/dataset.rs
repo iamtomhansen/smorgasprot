@@ -10,7 +10,7 @@ use smorgasprot_core::{
     interface::{
         CavityParams, ContourParams, GeometryParams, InterfaceMeshParams, build_interface_cavities,
         build_interface_geometry, build_interface_negative_mesh, build_interface_sheet_mesh,
-        compute_mesh_volume_a3, compute_territory_contours, extract_interface_envelope_mesh,
+        compute_mesh_volume_a3, compute_territory_contours, extract_interface_envelope_meshes,
     },
     surface::{
         GeodesicPreset, SurfaceParams, build_chain_surface_mesh_with_preset, compute_chain_explode_offsets,
@@ -89,9 +89,6 @@ pub struct InterfaceViewData {
     pub analysis_void_volume_a3: f32,
     /// User-inspectable atom metadata for interfacial atoms (1:1 with `map.nodes`).
     pub atom_meta: Vec<AtomMeta>,
-    /// Interface side of each `draw_geometry.envelope_mesh` vertex (render cache, not exported).
-    #[serde(skip)]
-    pub draw_envelope_sides: Vec<InterfaceSide>,
     /// Geodesic-unrolled 2D `(u, v)` rest positions for `draw_geometry.sheet_mesh` vertices.
     #[serde(skip)]
     pub sheet_flat_uv: Vec<[f32; 2]>,
@@ -101,20 +98,6 @@ pub struct InterfaceViewData {
 }
 
 impl InterfaceViewData {
-    /// Returns the interface side of each vertex in the envelope mesh, or `InterfaceSide::None`.
-    fn envelope_sides_for(
-        partition: &InterfacePartition,
-        complex: &ComplexStructure,
-        envelope: &SurfaceMesh,
-    ) -> Vec<InterfaceSide> {
-        let atom_sides = partition.atom_sides(complex);
-        envelope
-            .nearest_atom
-            .iter()
-            .map(|g| atom_sides.get(g.0 as usize).copied().unwrap_or(InterfaceSide::None))
-            .collect()
-    }
-
     fn half_buried_sasa(map: &InterfaceMap) -> f32 {
         0.5 * map.nodes.iter().map(|n| n.buried_sasa_a2).sum::<f32>()
     }
@@ -138,7 +121,6 @@ impl InterfaceViewData {
             &analysis_params.cavities,
         );
         let analysis_void_volume_a3 = draw_geometry.void_volume_a3;
-        let draw_envelope_sides = Self::envelope_sides_for(&partition, complex, &draw_geometry.envelope_mesh);
         let sheet_flat_uv =
             smorgasprot_core::projection2d::compute_sheet_flat_uv(&draw_geometry.sheet_mesh, &map.plane);
         let half_buried_sasa_a2 = Self::half_buried_sasa(&map);
@@ -150,19 +132,18 @@ impl InterfaceViewData {
             draw_geometry,
             analysis_void_volume_a3,
             atom_meta,
-            draw_envelope_sides,
             sheet_flat_uv,
             half_buried_sasa_a2,
         })
     }
 
-    /// Re-extracts the interface's contact-envelope mesh from updated display chain surfaces.
+    /// Re-extracts the interface's contact-envelope meshes from updated display chain surfaces.
     /// Display only; doesn't recompute analytical metrics or maps.
     pub fn recompute_draw_envelope(&mut self, complex: &ComplexStructure, draw_chain_meshes: &[SurfaceMesh]) {
-        let envelope_mesh =
-            extract_interface_envelope_mesh(draw_chain_meshes, complex, &self.partition, &self.map.nodes);
-        self.draw_envelope_sides = Self::envelope_sides_for(&self.partition, complex, &envelope_mesh);
-        self.draw_geometry.envelope_mesh = envelope_mesh;
+        let (env_a, env_b) =
+            extract_interface_envelope_meshes(draw_chain_meshes, complex, &self.partition, &self.map.nodes);
+        self.draw_geometry.envelope_mesh_a = env_a;
+        self.draw_geometry.envelope_mesh_b = env_b;
     }
 
     /// Recomputes presentation 3D boundary meshes from `draw_params` without altering `analysis_void_volume_a3`.
@@ -184,7 +165,6 @@ impl InterfaceViewData {
             cavity_params,
         );
         draw_geometry.void_volume_a3 = self.analysis_void_volume_a3;
-        self.draw_envelope_sides = Self::envelope_sides_for(&self.partition, complex, &draw_geometry.envelope_mesh);
         self.sheet_flat_uv =
             smorgasprot_core::projection2d::compute_sheet_flat_uv(&draw_geometry.sheet_mesh, &self.map.plane);
         self.draw_geometry = draw_geometry;

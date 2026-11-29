@@ -4,22 +4,22 @@
 //! Defines the core data structures for 2D/3D interface analysis: [`InterfaceMap`] (containing
 //! [`ProjectionPlane`], [`ResidueTerritory`], [`AtomNode`], and [`InterfaceEdge`]) and
 //! [`InterfaceGeometry`] (sheet, contact envelope, negative-space voids, and cavities).
+//! [`AtomNodeIdx`] and [`TerritoryIdx`] index directly into [`InterfaceMap::nodes`] and
+//! [`InterfaceMap::territories`]. This facilitates fast access to the underlying data.
 //!
 //! ## Considerations
-//! - **Dense indexing**: [`AtomNodeIdx`] and [`TerritoryIdx`] index directly into
-//!   [`InterfaceMap::nodes`] and [`InterfaceMap::territories`].
-//! - **Units**: Coordinates and distances are in Å; SASA values are in Å²; volumes are in Å³.
-//!   `strain_2d_a = dist_2d_a - dist_3d_a` (positive = stretched, negative = compressed).
-//!
-//! ## TODO
-//! - Keep `EdgeKind` aligned as new interaction types (e.g. metal coordinations) are added.
+//! Very little of this is necessarily interface-specific. Any set of atoms, including the entire
+//! complex, could be projected onto a plane and analyzed in the same way. But this program is
+//! designed to analyze the interface between two macromolecules for now, so the data structures
+//! are named accordingly.
 
 use super::definition::InterfaceSide;
 use crate::model::{ChainName, GlobalAtomIdx, GlobalResidueIdx, SurfaceMesh};
 pub use crate::model::EdgeKind;
 use serde::{Deserialize, Serialize};
 
-const HINGE_OFFSET_A: f32 = 3.5; // Å
+/// How far the open-book hinge is from the interface plane (in Å).
+const HINGE_OFFSET_A: f32 = 3.5;
 
 /// Dense index into `InterfaceMap::nodes`.
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -71,8 +71,10 @@ impl InterfaceMap {
 pub struct InterfaceGeometry {
     /// Approximated 3D interface mid-surface sheet mesh separating SideA and SideB.
     pub sheet_mesh: SurfaceMesh,
-    /// 3D two-sided interface contact envelope mesh (duplicated in-place from interacting surfaces).
-    pub envelope_mesh: SurfaceMesh,
+    /// 3D SideA interface contact envelope mesh (duplicated from interacting SideA surfaces).
+    pub envelope_mesh_a: SurfaceMesh,
+    /// 3D SideB interface contact envelope mesh (duplicated from interacting SideB surfaces).
+    pub envelope_mesh_b: SurfaceMesh,
     /// 3D negative-space interface void / sub-solvent cavity mesh.
     pub negative_mesh: SurfaceMesh,
     /// Total enclosed physical volume of the sub-solvent interfacial voids in cubic Angstroms (Å³).

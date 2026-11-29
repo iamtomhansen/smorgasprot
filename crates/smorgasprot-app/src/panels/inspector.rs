@@ -11,7 +11,6 @@ use egui::{CollapsingHeader, Color32, ComboBox, RichText, Ui};
 use smorgasprot_core::{AtomInteraction, AtomNode, EdgeKind, InterfaceSide, ResidueTerritory};
 
 /// Contacts listed before collapsing the rest into "+N more".
-const MAX_LISTED_CONTACTS: usize = 8;
 
 /// Renders the right-hand panel contents tailored to the active workspace tab.
 pub fn show(ui: &mut Ui, ds: &ViewerDataset, state: &mut UiState) {
@@ -546,38 +545,79 @@ fn atom_card(ui: &mut Ui, ds: &ViewerDataset, node: &AtomNode, mode: BFactorMode
     ui.label(format!("2D Relaxed (u, v): ({:.2}, {:.2})", node.pos_uv[0], node.pos_uv[1]));
 }
 
-/// Lists cross-interface contacts made by atoms of `terr`, from that residue's point of view.
+/// Lists cross-interface and same-side contacts made by atoms of `terr`, from that residue's point of view.
 fn contacts_list(ui: &mut Ui, ds: &ViewerDataset, terr: &ResidueTerritory, contacts_pal: &ContactPalette) {
-    ui.label(RichText::new("Cross-Interface Contacts:").strong());
+    render_contact_scroll(
+        ui,
+        ds,
+        terr,
+        contacts_pal,
+        "Cross-Interface Contacts:",
+        "inspector_cross_contacts_scroll",
+        "No direct cross-contacts (rim residue).",
+        true,
+    );
+    ui.add_space(6.0);
+    render_contact_scroll(
+        ui,
+        ds,
+        terr,
+        contacts_pal,
+        "Same-Side Contacts:",
+        "inspector_intra_contacts_scroll",
+        "No same-side interfacial contacts.",
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_contact_scroll(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    terr: &ResidueTerritory,
+    contacts_pal: &ContactPalette,
+    heading: &str,
+    id_salt: &str,
+    empty_label: &str,
+    cross_only: bool,
+) {
+    ui.label(RichText::new(heading).strong());
     let contacts: Vec<(&AtomNode, &AtomInteraction)> = terr
         .member_atoms
         .iter()
         .filter_map(|&idx| ds.node(idx))
-        .flat_map(|n| n.interactions.iter().filter(|i| i.is_cross_interface).map(move |i| (n, i)))
+        .flat_map(|n| {
+            n.interactions
+                .iter()
+                .filter(move |i| i.is_cross_interface == cross_only)
+                .map(move |i| (n, i))
+        })
         .collect();
 
     if contacts.is_empty() {
-        ui.label("No direct cross-contacts (rim residue).");
+        ui.weak(empty_label);
         return;
     }
-    for &(node, contact) in contacts.iter().take(MAX_LISTED_CONTACTS) {
-        let own = ds.meta(node.idx).map_or("?".to_owned(), |m| m.atom_name.clone());
-        let partner = ds.meta(contact.partner).map_or("?".to_owned(), |m| m.residue_atom_label());
-        let measure = match contact.kind {
-            EdgeKind::Clash => format!("{:.2} Å (clash)", contact.dist_3d_a),
-            _ => format!("{:.2} Å", contact.dist_3d_a),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(format!("{own} ↔ {partner}"));
-            ui.colored_label(
-                lenses::contact_color(contact.kind, contacts_pal),
-                format!("{} ({measure})", lenses::contact_label(contact.kind)),
-            );
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(150.0)
+        .show(ui, |ui| {
+            for &(node, contact) in &contacts {
+                let own = ds.meta(node.idx).map_or("?".to_owned(), |m| m.atom_name.clone());
+                let partner = ds.meta(contact.partner).map_or("?".to_owned(), |m| m.residue_atom_label());
+                let measure = match contact.kind {
+                    EdgeKind::Clash => format!("{:.2} Å (clash)", contact.dist_3d_a),
+                    _ => format!("{:.2} Å", contact.dist_3d_a),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{own} ↔ {partner}"));
+                    ui.colored_label(
+                        lenses::contact_color(contact.kind, contacts_pal),
+                        format!("{} ({measure})", lenses::contact_label(contact.kind)),
+                    );
+                });
+            }
         });
-    }
-    if contacts.len() > MAX_LISTED_CONTACTS {
-        ui.weak(format!("+{} more", contacts.len() - MAX_LISTED_CONTACTS));
-    }
 }
 
 fn diagnostics(ui: &mut Ui, ds: &ViewerDataset, sides: &InterfaceSidePalette) {

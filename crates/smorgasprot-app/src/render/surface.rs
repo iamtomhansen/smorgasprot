@@ -31,6 +31,7 @@ const OPAQUE_ALPHA_THRESHOLD: f32 = 0.999;
 pub enum GpuMeshKey {
     Chain(usize),
     Boundary(usize, InterfaceDisplayMode),
+    BoundaryEnvelopeSideB(usize),
     Ribbon(usize),
     Cartoon(usize),
     BallStickBonds(usize),

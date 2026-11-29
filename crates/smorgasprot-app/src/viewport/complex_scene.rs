@@ -935,7 +935,6 @@ fn paint_gpu_scene(
     let mut mesh_draws = Vec::with_capacity(ds.chains.len() + 1);
     let mut line_draws = Vec::new();
     let mut disc_draws = Vec::new();
-    let envelope_colors: Vec<Color32>;
 
     if view.grid.alpha > 0.004 && view.grid.grid_extent_a > 0.0 {
         grid::for_each_segment(view.grid, |a, b| {
@@ -1091,25 +1090,6 @@ fn paint_gpu_scene(
         let geo = &iface.draw_geometry;
         let sides = &view.pal.sides;
         let offset = interface_complex_offset(view, ds);
-        let has_envelope = layers.iter().any(|(m, b)| {
-            *m == InterfaceDisplayMode::ContactEnvelope
-                && b.visible
-                && presentation_active(&b.presentation, b.alpha.value, min_alpha)
-        });
-        if has_envelope {
-            envelope_colors = geo
-                .envelope_mesh
-                .vertices
-                .iter()
-                .enumerate()
-                .map(|(v, _)| {
-                    let side = iface.draw_envelope_sides.get(v).copied().unwrap_or(InterfaceSide::None);
-                    sides.envelope(side)
-                })
-                .collect();
-        } else {
-            envelope_colors = Vec::new();
-        }
         for (mode, boundary) in layers {
             if !boundary.visible || !presentation_active(&boundary.presentation, boundary.alpha.value, min_alpha) {
                 continue;
@@ -1136,15 +1116,33 @@ fn paint_gpu_scene(
                     );
                 }
                 InterfaceDisplayMode::ContactEnvelope => {
+                    let col_a = sides.envelope(InterfaceSide::SideA);
                     push_mesh_draw(
                         &mut mesh_draws,
                         GpuMeshKey::Boundary(iface_idx, InterfaceDisplayMode::ContactEnvelope),
-                        &geo.envelope_mesh,
-                        Some(&envelope_colors),
-                        sides_color_sig(view.pal),
+                        &geo.envelope_mesh_a,
+                        None,
+                        0,
                         offset,
-                        Color32::WHITE,
-                        Color32::WHITE,
+                        col_a,
+                        palette::edge_color(col_a),
+                        a,
+                        0.63 * a,
+                        pres.culling,
+                        pres,
+                        min_alpha,
+                        view.camera.zoom,
+                    );
+                    let col_b = sides.envelope(InterfaceSide::SideB);
+                    push_mesh_draw(
+                        &mut mesh_draws,
+                        GpuMeshKey::BoundaryEnvelopeSideB(iface_idx),
+                        &geo.envelope_mesh_b,
+                        None,
+                        0,
+                        offset,
+                        col_b,
+                        palette::edge_color(col_b),
                         a,
                         0.63 * a,
                         pres.culling,
@@ -1539,23 +1537,21 @@ fn add_interface_geometry(
             });
         }
         InterfaceDisplayMode::ContactEnvelope => {
-            let colors: Vec<Color32> = geo
-                .envelope_mesh
-                .vertices
-                .iter()
-                .enumerate()
-                .map(|(v, _)| sides.envelope(iface.draw_envelope_sides.get(v).copied().unwrap_or(InterfaceSide::None)))
-                .collect();
-            add_mesh(list, view, &geo.envelope_mesh, offset, pres.culling, pres.shading, |v, shade| {
-                let base = colors[v];
-                let fill = if show_faces {
-                    palette::shaded(base, shade, a * pres.alphas.fill)
-                } else {
-                    Color32::TRANSPARENT
-                };
+            for (mesh, side) in [
+                (&geo.envelope_mesh_a, InterfaceSide::SideA),
+                (&geo.envelope_mesh_b, InterfaceSide::SideB),
+            ] {
+                let base = sides.envelope(side);
                 let edge = mesh_wireframe_stroke(wf_width, base, 0.63 * a * pres.alphas.wireframe);
-                (fill, edge)
-            });
+                add_mesh(list, view, mesh, offset, pres.culling, pres.shading, |_, shade| {
+                    let fill = if show_faces {
+                        palette::shaded(base, shade, a * pres.alphas.fill)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    (fill, edge)
+                });
+            }
         }
         InterfaceDisplayMode::NegativeSpace => {
             let edge = mesh_wireframe_stroke(wf_width, sides.void, 0.78 * a * pres.alphas.wireframe);

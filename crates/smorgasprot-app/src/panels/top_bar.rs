@@ -82,16 +82,18 @@ pub fn show(ui: &mut Ui, datasets: &[ViewerDataset], active: usize, state: &mut 
         });
     });
 
-    ui.separator();
-    ui.horizontal(|ui| {
-        for (tab, label) in [
-            (WorkspaceTab::Slice, "1. Slice (Interfaces)"),
-            (WorkspaceTab::Cartography, "2. Sandwich (2D/3D Cartography)"),
-            (WorkspaceTab::Garnish, "3. Garnish (Presentation)"),
-        ] {
-            if ui.selectable_label(state.active_tab == tab, label).clicked() {
-                state.switch_tab(tab);
+    if !datasets.is_empty() {
+        ui.separator();
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (WorkspaceTab::Slice, "1. Slice (Interfaces)"),
+                (WorkspaceTab::Cartography, "2. Sandwich (2D/3D Cartography)"),
+                (WorkspaceTab::Garnish, "3. Garnish (Presentation)"),
+            ] {
+                if ui.selectable_label(state.active_tab == tab, label).clicked() {
+                    state.switch_tab(tab);
+                }
             }
-        }
-    });
+        });
+    }
 }

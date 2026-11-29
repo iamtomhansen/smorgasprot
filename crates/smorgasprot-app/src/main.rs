@@ -174,11 +174,15 @@ Options:
             return ExitCode::FAILURE;
         }
 
-        let (datasets, complexes) = match load_all(&specs, &loaded_cfg.config.analysis) {
-            Ok(loaded) => loaded,
-            Err(e) => {
-                eprintln!("Error: {e}");
-                return ExitCode::FAILURE;
+        let (datasets, complexes) = if args.input.is_none() && !args.export_only && !args.serve {
+            (Vec::new(), HashMap::new())
+        } else {
+            match load_all(&specs, &loaded_cfg.config.analysis) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    eprintln!("Error: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         };
 

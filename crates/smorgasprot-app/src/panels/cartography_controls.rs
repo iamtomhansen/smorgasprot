@@ -203,6 +203,9 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                         ui.checkbox(&mut s.edges.show_salt_bridge, "Salt bridges");
                         ui.checkbox(&mut s.edges.show_clash, "Steric clashes");
                         ui.checkbox(&mut s.edges.show_vdw, "van der Waals contacts");
+                        ui.separator();
+                        ui.checkbox(&mut s.edges.show_flattening_vdw, "Show contacts used for flattening")
+                            .on_hover_text("Include intra-residue and distant (> r_vdw + 0.5 Å) vdW springs used for 2D relaxation");
                     });
                     let chan_mod = !s.edges.channels_default();
                     named_popover(ui, "if_edges_chan", "Channels", chan_mod, |ui| {
@@ -223,6 +226,10 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                             EDGE_WIDTH_RANGE,
                             "px",
                         );
+                        ui.horizontal(|ui| {
+                            ui.label("Width scale:");
+                            ui.add(egui::Slider::new(&mut s.edges.width_scale, 0.2..=3.0).fixed_decimals(2).suffix("x"));
+                        });
                     });
                 });
             }
@@ -251,11 +258,11 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                         false,
                         |_, _| {},
                     );
-                    let geom_mod = !ds.is_default_draw_contour() || (s.contour_sheet_blend - 0.90).abs() > 1e-3;
+                    let geom_mod = !ds.is_default_draw_contour() || (s.contour_sheet_blend - 0.50).abs() > 1e-3;
                     named_popover(ui, "if_terr_geom", "Geometry", geom_mod, |ui| {
                         popover_header(ui, false, "Territory geometry & drape", geom_mod, || {
                             contour_reset = true;
-                            s.contour_sheet_blend = 0.90;
+                            s.contour_sheet_blend = 0.50;
                         });
                         ui.horizontal(|ui| {
                             ui.label("Contour → sheet:")
