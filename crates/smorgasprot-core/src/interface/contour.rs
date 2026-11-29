@@ -19,6 +19,7 @@
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane, ResidueTerritory};
 use crate::model::SurfaceMesh;
+use crate::spatial::SpatialGrid;
 use glam::{Vec2, Vec3};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
@@ -28,7 +29,7 @@ crate::param_group! {
     pub struct ContourParams("contour", "Residue Territories") {
         /// Blend between shrinkwrap (`0.0`) and true buried-SASA circle area `π r² = ΔSASA` (`1.0`).
         #[desc = "How accurately the padding radius reflects the buried surface area of each atom. 1 = true ΔSASA, but is often less readable."]
-        sasa_padding_scale: f32 = 0.75, 0.0..=1.0, "ΔSASA area scaling (0=shrinkwrap, 1=SASA)", "";
+        sasa_area_scale: f32 = 0.75, 0.0..=1.0, "ΔSASA area scaling (0=shrinkwrap, 1=SASA)", "";
         /// Smallest padding disc around an atom (Å).
         #[desc = "Minimum radius to draw around each atom to indicate its territory."]
         min_padding_radius_a: f32 = 0.1, 0.0..=3.0, "Min atom padding radius", "Å";
@@ -40,7 +41,7 @@ crate::param_group! {
         smin_blend_a: f32 = 0.5, 0.0..=3.0, "Smoothing radius", "Å";
         /// Radius of capsules bridging bonded atoms (Å).
         #[desc = "Adds bridges of this width to keep multi-atom surface patches contiguous."]
-        bridge_capsule_radius_a: f32 = 0.1, 0.0..=2.0, "Territory bridge width", "Å";
+        bridge_capsule_radius_a: f32 = 0.1, 0.0..=1.0, "Territory bridge width", "Å";
         /// Inter-territory Voronoi gap (Å).
         #[desc = "Distance to enforce between neighbouring territories."]
         voronoi_gap_a: f32 = 0.1, 0.0..=1.0, "Inter-territory gap", "Å";
@@ -54,14 +55,27 @@ crate::param_group! {
 /// Fixed Chaikin corner-cutting passes on each territory outline.
 const CHAIKIN_PASSES: usize = 1;
 
-/// An atom's 2D territory disc radius from its buried surface area and `sasa_padding_scale`.
-/// sasa_padding_scale of 0 = shrinkwrap, 1 = draw true ΔSASA.
+/// Padding (Å) added around each residue's Marching Squares bounding box beyond `r + smin_blend_a`.
+const MS_BBOX_PAD_A: f32 = 0.45;
+/// Minimum Marching Squares cell size (Å) when resolving thin bridges.
+const MS_MIN_STEP_A: f32 = 0.12;
+/// Maximum Marching Squares cell size (Å) for smooth territory contours.
+const MS_MAX_STEP_A: f32 = 0.25;
+/// Target Marching Squares cell size as a fraction of `bridge_capsule_radius_a`.
+const MS_BRIDGE_STEP_FRACTION: f32 = 0.75;
+/// Minimum and maximum Marching Squares grid resolution (cells per side).
+const MS_MIN_RES: usize = 32;
+const MS_MAX_RES: usize = 96;
+/// Hard-core radius (Å) around every atom center that no neighboring territory may engulf.
+const ATOM_CORE_RADIUS_A: f32 = 0.35;
+
+/// An atom's 2D territory disc radius from its buried surface area and `sasa_area_scale`.
+/// sasa_area_scale of 0 = shrinkwrap, 1 = draw true ΔSASA.
 #[inline]
 pub fn atom_padding_radius_a(buried_sasa_a2: f32, p: &ContourParams) -> f32 {
     let r_sasa = (buried_sasa_a2.max(0.0) / std::f32::consts::PI).sqrt();
-    let r_target = r_sasa.max(p.min_padding_radius_a);
-    let r = p.min_padding_radius_a + p.sasa_padding_scale.clamp(0.0, 1.0) * (r_target - p.min_padding_radius_a);
-    r.clamp(p.min_padding_radius_a, p.max_padding_radius_a)
+    let r_scaled = r_sasa * p.sasa_area_scale.clamp(0.0, 1.0);
+    r_scaled.clamp(p.min_padding_radius_a, p.max_padding_radius_a)
 }
 
 /// Polynomial C^1 smooth minimum of two signed distances `a` and `b` with blend radius `k`.
@@ -74,14 +88,15 @@ fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
     a.min(b) - h * h * k * 0.25
 }
 
-/// Computes concave, smooth, non-overlapping 2D contours (`contour_uv`), 3D surface-draped
-/// relief contours (`contour_3d`), and pole-of-inaccessibility label centers (`label_center_uv`,
+/// Prepares geometry for 2D and 3D contours on the interface map. Contours are concave, smooth,
+/// and non-overlapping. Computes 2D contours (`contour_uv`), 3D surface-draped relief contours
+/// (`contour_3d`), and pole-of-inaccessibility label centers (`label_center_uv`,
 /// `label_center_3d`) for all residue territories in an `InterfaceMap`.
 pub fn compute_territory_contours(
     territories: &mut [ResidueTerritory],
     nodes: &[AtomNode],
     plane: &ProjectionPlane,
-    sheet: Option<(&SurfaceMesh, &[[f32; 2]])>,
+    mesh: Option<(&SurfaceMesh, &[[f32; 2]])>,
     params: &ContourParams,
 ) {
     let n_terr = territories.len();
@@ -94,9 +109,10 @@ pub fn compute_territory_contours(
     let axis_v = Vec3::from(plane.axis_v);
     let plane_normal = Vec3::from(plane.normal);
 
-    // Precompute per-territory atom lists and sides so every residue evaluates the exact same
-    // smooth SDF for itself and its neighbors (symmetric Voronoi: zero overlaps, uniform gap).
+    // Assign all nodes to their respective residue territories. Each side of the interface
+    // independently computes its own contours.
     let terr_sides: Vec<_> = territories.iter().map(|t| t.side).collect();
+    // Map of territory_idx -> Vec<(uv, padding_radius, 3D delta from flat plane)>
     let terr_atoms: Vec<Vec<(Vec2, f32, Vec3)>> = (0..n_terr)
         .map(|t_idx| {
             territories[t_idx]
@@ -113,8 +129,23 @@ pub fn compute_territory_contours(
         })
         .collect();
 
+    // Index every atom in a SpatialGrid scaled by the largest possible atom padding radius so
+    // each territory finds same-side neighbors in O(1).
+    let max_r = terr_atoms
+        .iter()
+        .flat_map(|atoms| atoms.iter().map(|&(_, r, _)| r))
+        .fold(params.min_padding_radius_a, f32::max);
+    let neighbor_reach = (2.0 * max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0).max(4.0);
+    let mut atom_grid = SpatialGrid::new(neighbor_reach);
+    for (t_idx, atoms) in terr_atoms.iter().enumerate() {
+        for &(p, _, _) in atoms {
+            atom_grid.insert(t_idx as u32, [p.x, p.y, 0.0]);
+        }
+    }
+    let mut seen_neighbor = vec![usize::MAX; n_terr];
+
     for t_idx in 0..n_terr {
-        let role = terr_sides[t_idx];
+        let side = terr_sides[t_idx];
         let my_atoms = &terr_atoms[t_idx];
         if my_atoms.is_empty() {
             continue;
@@ -123,42 +154,45 @@ pub fn compute_territory_contours(
         let centroid =
             my_atoms.iter().map(|&(p, _, _)| p).sum::<Vec2>() / (my_atoms.len() as f32);
 
-        // Collect nearby same-side OTHER residue territories (grouped per residue so smin_poly
-        // is evaluated identically on both sides of the Voronoi boundary).
+        // Query SpatialGrid around each atom of this territory to collect nearby same-side
+        // residues (grouped per residue so `smin_poly` is evaluated identically on both sides).
         let mut other_residues: Vec<&[(Vec2, f32, Vec3)]> = Vec::new();
         let mut other_atoms_flat: Vec<(Vec2, f32)> = Vec::new();
-        for o_idx in 0..n_terr {
-            if o_idx == t_idx || terr_sides[o_idx] != role {
-                continue;
-            }
-            if terr_atoms[o_idx].iter().any(|&(p, _, _)| p.distance_squared(centroid) <= 625.0) {
-                other_residues.push(&terr_atoms[o_idx]);
-                for &(p, r, _) in &terr_atoms[o_idx] {
-                    other_atoms_flat.push((p, r));
+        for &(p, r, _) in my_atoms {
+            let query_r = r + max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0;
+            atom_grid.query_radius([p.x, p.y, 0.0], query_r, |id, _, _| {
+                let o_idx = id as usize;
+                if o_idx != t_idx && terr_sides[o_idx] == side && seen_neighbor[o_idx] != t_idx {
+                    seen_neighbor[o_idx] = t_idx;
+                    other_residues.push(&terr_atoms[o_idx]);
+                    for &(op, orad, _) in &terr_atoms[o_idx] {
+                        other_atoms_flat.push((op, orad));
+                    }
                 }
-            }
+            });
         }
 
-        // Determine padded bounding box and physical grid resolution (fine enough to resolve bridges).
+        // Compute a padded 2D bounding box and adaptive grid resolution for Marching Squares.
+        // Cell size scales down with bridge width so thin bridges span multiple grid cells cleanly.
         let mut min_bb = Vec2::splat(f32::INFINITY);
         let mut max_bb = Vec2::splat(f32::NEG_INFINITY);
         for &(p, r, _) in my_atoms {
-            let reach = r + params.smin_blend_a + 0.45;
+            let reach = r + params.smin_blend_a + MS_BBOX_PAD_A;
             min_bb = min_bb.min(p - Vec2::splat(reach));
             max_bb = max_bb.max(p + Vec2::splat(reach));
         }
         let target_step = if params.bridge_capsule_radius_a > 1e-4 {
-            (params.bridge_capsule_radius_a * 0.75).clamp(0.12, 0.25)
+            (params.bridge_capsule_radius_a * MS_BRIDGE_STEP_FRACTION).clamp(MS_MIN_STEP_A, MS_MAX_STEP_A)
         } else {
-            0.25
+            MS_MAX_STEP_A
         };
         let span = (max_bb - min_bb).max_element().max(1.0);
-        let res = ((span / target_step).ceil() as usize + 1).clamp(32, 96);
+        let res = ((span / target_step).ceil() as usize + 1).clamp(MS_MIN_RES, MS_MAX_RES);
 
         let step = (max_bb - min_bb) / ((res - 1) as f32);
         let mut sdf = vec![0.0_f32; res * res];
 
-        // 1–2. Atom circles + symmetric smooth-field Voronoi clipping (no bridges yet).
+        // Evaluate the Marching Squares scalar field (atom smooth-unions + Voronoi clipping) on the 2D grid.
         for iy in 0..res {
             for ix in 0..res {
                 let p = Vec2::new(
@@ -169,7 +203,8 @@ pub fn compute_territory_contours(
             }
         }
 
-        // 3–4. Flood-fill SDF to check contiguity; route bridges only for disconnected islands.
+        // Flood-fill the Marching Squares interior (`sdf < 0`) to check contiguity, then route
+        // bridges only between disconnected atom islands and merge them into the SDF grid.
         let bridges = if params.bridge_capsule_radius_a > 1e-4 {
             route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &sdf, res, min_bb, step, params)
         } else {
@@ -187,7 +222,7 @@ pub fn compute_territory_contours(
             }
         }
 
-        // Track the grid point with the deepest negative SDF value (Pole of Inaccessibility).
+        // Track the deepest negative Marching Squares grid point as the Pole of Inaccessibility for labels.
         let mut best_poi_uv = centroid;
         let mut min_sdf_val = f32::INFINITY;
         for iy in 0..res {
@@ -203,10 +238,10 @@ pub fn compute_territory_contours(
             }
         }
 
-        // Extract the closed counter-clockwise zero-contour loop via Marching Squares
+        // Extract the closed counter-clockwise zero-contour polygon via Marching Squares.
         let raw_loop = extract_marching_squares_loop(&sdf, res, min_bb, step);
 
-        // Apply fixed Chaikin corner-cutting pass.
+        // Apply a corner-cutting pass to smooth out contours.
         let mut boundary = raw_loop;
         for _ in 0..CHAIKIN_PASSES {
             boundary = chaikin_smooth(&boundary);
@@ -250,8 +285,8 @@ pub fn compute_territory_contours(
             drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params).to_array()
         };
         let drape_sheet = |uv: Vec2| -> [f32; 3] {
-            if let Some((sheet_mesh, sheet_uv)) = sheet {
-                drape_uv_onto_sheet(uv, sheet_mesh, sheet_uv, role, plane_normal).to_array()
+            if let Some((sheet_mesh, sheet_uv)) = mesh {
+                drape_uv_onto_sheet(uv, sheet_mesh, sheet_uv, side, plane_normal).to_array()
             } else {
                 drape_atoms(uv)
             }
@@ -287,8 +322,8 @@ fn residue_smooth_sdf(p: Vec2, atoms: &[(Vec2, f32, Vec3)], blend_a: f32) -> f32
 }
 
 /// Evaluates the Voronoi-clipped smooth union of `my_atoms` against `other_residues` (no bridges).
-/// Because both `S_my` and each `S_other` are evaluated with the exact same `smin_poly` blend,
-/// territories are guaranteed disjoint with a uniform `voronoi_gap_a` separation at any smoothing radius.
+/// Normalizes `(S_my - S_other)` by its local gradient magnitude so `voronoi_gap_a` is an exact
+/// perpendicular distance in Å without grazing-angle peeling, and protects each atom's hard core.
 fn evaluate_clipped_atoms_sdf(
     p: Vec2,
     my_atoms: &[(Vec2, f32, Vec3)],
@@ -300,16 +335,53 @@ fn evaluate_clipped_atoms_sdf(
         return s_my;
     }
 
-    let mut s_other = f32::INFINITY;
-    for &other_atoms in other_residues {
-        let so = residue_smooth_sdf(p, other_atoms, params.smin_blend_a);
-        if so < s_other {
-            s_other = so;
+    let nearest_other_smooth = |pt: Vec2| -> f32 {
+        let mut best = f32::INFINITY;
+        for &other_atoms in other_residues {
+            let so = residue_smooth_sdf(pt, other_atoms, params.smin_blend_a);
+            if so < best {
+                best = so;
+            }
+        }
+        best
+    };
+
+    let s_other = nearest_other_smooth(p);
+    let diff = s_my - s_other;
+
+    // Gradient-normalize `diff` via central differences so the gap is perpendicular in Å.
+    const EPS: f32 = 0.05;
+    let fx = (residue_smooth_sdf(p + Vec2::X * EPS, my_atoms, params.smin_blend_a)
+        - nearest_other_smooth(p + Vec2::X * EPS))
+        - (residue_smooth_sdf(p - Vec2::X * EPS, my_atoms, params.smin_blend_a)
+            - nearest_other_smooth(p - Vec2::X * EPS));
+    let fy = (residue_smooth_sdf(p + Vec2::Y * EPS, my_atoms, params.smin_blend_a)
+        - nearest_other_smooth(p + Vec2::Y * EPS))
+        - (residue_smooth_sdf(p - Vec2::Y * EPS, my_atoms, params.smin_blend_a)
+            - nearest_other_smooth(p - Vec2::Y * EPS));
+    let grad_norm = (Vec2::new(fx, fy) / (2.0 * EPS)).length().max(0.35);
+
+    let voronoi_clip = diff / grad_norm + 0.5 * params.voronoi_gap_a;
+    let clipped = s_my.max(voronoi_clip);
+
+    // Hard-core guard: never allow a large-ΔSASA neighbor to engulf an atom's own center core.
+    let mut core_my = f32::INFINITY;
+    for &(c, r, _) in my_atoms {
+        core_my = core_my.min(p.distance(c) - r.min(ATOM_CORE_RADIUS_A));
+    }
+    if core_my < 0.0 {
+        let mut core_other = f32::INFINITY;
+        for &other_atoms in other_residues {
+            for &(oc, orad, _) in other_atoms {
+                core_other = core_other.min(p.distance(oc) - orad.min(ATOM_CORE_RADIUS_A));
+            }
+        }
+        if core_my < core_other - 0.5 * params.voronoi_gap_a {
+            return clipped.min(core_my);
         }
     }
 
-    let voronoi_clip = 0.5 * (s_my - s_other + params.voronoi_gap_a);
-    s_my.max(voronoi_clip)
+    clipped
 }
 
 /// Signed distance to a finite oriented rectangle from `a` to `b` with half-width `hw`
