@@ -3,10 +3,8 @@
 
 use crate::dataset::{AtomMeta, InterfaceViewData};
 use serde::{Deserialize, Serialize};
-use smorgasprot_core::{
-    AnalysisParams, ChainName, ComplexStructure, InterfaceMap, projection2d::FlatteningStats,
-    interface::InterfacePartition,
-};
+use smorgasprot_core::{AnalysisParams, InterfaceMap, projection2d::FlatteningStats, interface::InterfacePartition};
+use smorgasprot_core::structure::{ChainName, Structure};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -35,7 +33,7 @@ struct RecomputeResponse {
 }
 
 /// Serves `html` on `127.0.0.1:port` forever; `complexes` are keyed by dataset id.
-pub fn serve(port: u16, html: String, mut complexes: HashMap<String, ComplexStructure>) -> Result<(), String> {
+pub fn serve(port: u16, html: String, mut complexes: HashMap<String, Structure>) -> Result<(), String> {
     let addr = format!("127.0.0.1:{port}");
     let listener = TcpListener::bind(&addr).map_err(|e| format!("Failed to bind {addr}: {e}"))?;
     println!("Live Rust interface server listening on http://{addr}");
@@ -61,7 +59,7 @@ pub fn serve(port: u16, html: String, mut complexes: HashMap<String, ComplexStru
 }
 
 /// Parses a recompute request, reassigns groups, and returns the JSON reply.
-fn recompute(request: &str, complexes: &mut HashMap<String, ComplexStructure>) -> Option<String> {
+fn recompute(request: &str, complexes: &mut HashMap<String, Structure>) -> Option<String> {
     let body = &request[request.find("\r\n\r\n")? + 4..];
     let req: RecomputeRequest = serde_json::from_str(body).ok()?;
     let complex = complexes.get_mut(&req.dataset_id)?;

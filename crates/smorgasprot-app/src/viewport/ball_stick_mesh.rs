@@ -10,7 +10,9 @@ use crate::style::{Palette, lenses, sizing};
 use egui::Color32;
 use glam::Vec3;
 use smorgasprot_core::surface::{GeodesicPreset, unit_geodesic_sphere};
-use smorgasprot_core::{BondKind, BondOrder, ComplexStructure, InterfaceSide, SurfaceMesh};
+use smorgasprot_core::InterfaceSide;
+use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::structure::{BondKind, BondOrder, Structure};
 
 pub struct ChainBallStickMeshes {
     pub chain_idx: usize,
@@ -25,7 +27,7 @@ fn is_polypeptide_mainchain_non_ca(atom_name: &[u8; 4]) -> bool {
 }
 
 /// Computes which atoms in `complex` are included by `scope`.
-pub fn select_ball_stick_atoms(ds: &ViewerDataset, complex: &ComplexStructure, scope: BallStickScope) -> Vec<bool> {
+pub fn select_ball_stick_atoms(ds: &ViewerDataset, complex: &Structure, scope: BallStickScope) -> Vec<bool> {
     if scope == BallStickScope::AllAtoms {
         return vec![true; complex.atoms.len()];
     }
@@ -271,7 +273,7 @@ pub fn build_ball_stick_scene(
             if quality.geodesic_preset().is_some() {
                 sphere_lists[ci].push((Vec3::from(atom.pos_3d), r_a, col));
             } else {
-                let local_pos = to_local_with_offset(ci, atom.pos_3d);
+                let local_pos = to_local_with_offset(ci, atom.pos_3d.to_array());
                 let radius_pt = (r_a * zoom).max(atom_draw.min_atom_radius_px * 0.5);
                 disc_draws.push(GpuDiscDraw {
                     center: local_pos,
@@ -304,8 +306,8 @@ pub fn build_ball_stick_scene(
         let col_b = atom_colors[ib];
 
         if quality == BallStickQuality::Flat2D {
-            let la = to_local_with_offset(ca, atom_a.pos_3d);
-            let lb = to_local_with_offset(cb, atom_b.pos_3d);
+            let la = to_local_with_offset(ca, atom_a.pos_3d.to_array());
+            let lb = to_local_with_offset(cb, atom_b.pos_3d.to_array());
             let axis = lb - la;
             let perp = axis.normalize_or(Vec3::X).any_orthogonal_vector();
             let push_2d = |line_draws: &mut Vec<GpuLineDraw>, a: Vec3, b: Vec3, rad_a: f32, dash: Option<[f32; 2]>| {

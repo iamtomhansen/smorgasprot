@@ -19,7 +19,9 @@ use crate::style::{Palette, lenses, palette, sizing};
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
 use glam::Vec3;
 use smorgasprot_core::surface::{GeodesicPreset, unit_geodesic_sphere};
-use smorgasprot_core::{InterfaceSide, SecStruct, SurfaceMesh};
+use smorgasprot_core::InterfaceSide;
+use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::structure::SecStruct;
 
 /// Fixed world-space light direction for Lambert shading (not normalized; matches the HTML viewer).
 const LIGHT_DIR: Vec3 = Vec3::new(0.3, 0.5, 0.8);
@@ -454,7 +456,7 @@ fn for_each_sphere(
             );
             (stroke_color, stroke_width)
         });
-        emit(chain_idx, node.pos_3d, offset, radius_px * inv_zoom, radius_px, base_color, outline);
+        emit(chain_idx, node.pos_3d.to_array(), offset, radius_px * inv_zoom, radius_px, base_color, outline);
     };
 
     if !interface_only
@@ -521,7 +523,7 @@ fn for_each_sphere(
                 };
                 (stroke_color, stroke_width)
             });
-            emit(chain_idx, atom.pos_3d, offset, radius_px * inv_zoom, radius_px, base_color, outline);
+            emit(chain_idx, atom.pos_3d.to_array(), offset, radius_px * inv_zoom, radius_px, base_color, outline);
         }
     } else if let Some(iface) = ds.active_interface() {
         for (node, meta) in iface.map.nodes.iter().zip(&iface.atom_meta) {
@@ -681,7 +683,7 @@ fn chain_color_sig(view: &View, ds: &ViewerDataset, lens: ChainColorLens, fixed:
     h
 }
 
-/// Evaluates per-atom colors for every atom in `ds.complex` under `lens`, indexed by `GlobalAtomIdx`.
+/// Evaluates per-atom colors for every atom in `ds.complex` under `lens`, indexed by `AtomIdx`.
 fn build_complex_atom_colors(view: &View, ds: &ViewerDataset, lens: ChainColorLens, fixed: Color32) -> Vec<Color32> {
     let Some(complex) = &ds.complex else {
         return Vec::new();

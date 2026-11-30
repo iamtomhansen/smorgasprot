@@ -4,7 +4,8 @@
 use crate::camera::ViewAxis;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
-use smorgasprot_core::{BondKind, EdgeKind, Element, InterfaceSide};
+use smorgasprot_core::{EdgeKind, InterfaceSide};
+use smorgasprot_core::structure::{BondKind, Element};
 use std::path::{Path, PathBuf};
 
 /// Default directory scanned for `.ron` palette files.

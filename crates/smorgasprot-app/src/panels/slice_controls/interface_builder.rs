@@ -5,7 +5,8 @@ use crate::dataset::ViewerDataset;
 use crate::loader::{GROUP_A_NAME, GROUP_B_NAME};
 use crate::style::InterfaceSidePalette;
 use egui::{Color32, RichText, ScrollArea, Ui};
-use smorgasprot_core::{ChainName, InterfaceCriterion, InterfacePartition, InterfaceSide};
+use smorgasprot_core::{InterfaceCriterion, InterfacePartition, InterfaceSide};
+use smorgasprot_core::structure::ChainName;
 
 /// Rows of the chain-side list shown before it scrolls.
 const VISIBLE_CHAIN_ROWS: f32 = 8.0;

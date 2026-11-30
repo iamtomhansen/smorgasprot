@@ -73,7 +73,8 @@ mod native {
     use smorgasprot_app::loader::{self, DatasetSpec};
     use smorgasprot_app::state::RenderBackend;
     use smorgasprot_app::{SmorgasprotApp, dataset::ViewerDataset};
-    use smorgasprot_core::{AnalysisParams, ComplexStructure};
+    use smorgasprot_core::AnalysisParams;
+use smorgasprot_core::structure::Structure;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::process::ExitCode;
@@ -235,7 +236,7 @@ Options:
     fn load_all(
         specs: &[DatasetSpec],
         analysis: &AnalysisParams,
-    ) -> Result<(Vec<ViewerDataset>, HashMap<String, ComplexStructure>), String> {
+    ) -> Result<(Vec<ViewerDataset>, HashMap<String, Structure>), String> {
         let mut datasets = Vec::with_capacity(specs.len());
         let mut complexes = HashMap::new();
         for spec in specs {
@@ -265,7 +266,7 @@ Options:
     }
 
     /// Writes the HTML report and, with `--serve`, keeps serving it.
-    fn export(args: &Args, datasets: &[ViewerDataset], complexes: HashMap<String, ComplexStructure>) -> Result<(), String> {
+    fn export(args: &Args, datasets: &[ViewerDataset], complexes: HashMap<String, Structure>) -> Result<(), String> {
         let html = generate_viewer_html(datasets)?;
         std::fs::write(&args.out_path, &html).map_err(|e| format!("Failed to write {}: {e}", args.out_path))?;
         let abs = std::fs::canonicalize(&args.out_path).unwrap_or_else(|_| args.out_path.clone().into());

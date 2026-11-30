@@ -24,7 +24,7 @@
 //!   implemented.
 
 use crate::amino_acids::ElementExt;
-use crate::model::{AtomRecord, ResidueRecord};
+use crate::structure::{AtomRecord, ResidueRecord};
 use crate::physics::ContactParams;
 
 /// Returns true if `atom_a` and `atom_b` carry opposite formal charges within

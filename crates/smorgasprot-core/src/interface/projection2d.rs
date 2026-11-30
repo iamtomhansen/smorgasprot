@@ -27,7 +27,8 @@ use super::model::{
     AtomNode, EdgeKind, InterfaceEdge, InterfaceMap, ProjectionPlane, ResidueTerritory,
 };
 use super::uv_mesh::build_interface_sheet_mesh;
-use crate::model::{ComplexStructure, SurfaceMesh};
+use crate::structure::Structure;
+use crate::isosurface::SurfaceMesh;
 use crate::params::AnalysisParams;
 use crate::physics::extract_3d_interface_graph;
 use glam::{Vec2, Vec3};
@@ -97,7 +98,7 @@ pub struct FlatteningStats {
 /// weighted-PCA [`ProjectionPlane`], relaxes the 2D coordinates `(u, v)`, and builds ΔSASA-weighted
 /// Voronoi residue territory contours.
 pub fn build_interface_map(
-    complex: &ComplexStructure,
+    complex: &Structure,
     partition: &InterfacePartition,
     params: &AnalysisParams,
 ) -> Result<(InterfaceMap, FlatteningStats), String> {
@@ -774,10 +775,10 @@ pub fn compute_intra_edge_rmse_at_t(
         let na = &nodes[e.a.0 as usize];
         let nb = &nodes[e.b.0 as usize];
         let pa = Vec3::from(interpolate_atom_position(
-            na.pos_3d, na.pos_uv, na.side, plane, flatten_t, 0.0, 0.0,
+            na.pos_3d.to_array(), na.pos_uv, na.side, plane, flatten_t, 0.0, 0.0,
         ));
         let pb = Vec3::from(interpolate_atom_position(
-            nb.pos_3d, nb.pos_uv, nb.side, plane, flatten_t, 0.0, 0.0,
+            nb.pos_3d.to_array(), nb.pos_uv, nb.side, plane, flatten_t, 0.0, 0.0,
         ));
         let err = pa.distance(pb) - e.dist_3d_a;
         sum_sq += err * err;

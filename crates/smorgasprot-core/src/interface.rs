@@ -25,7 +25,8 @@ pub use projection2d::*;
 pub use uv_mesh::*;
 pub use crate::isosurface::{compute_mesh_volume_a3, mesh_volume_area_centroid};
 
-use crate::model::{ComplexStructure, SurfaceMesh};
+use crate::structure::Structure;
+use crate::isosurface::SurfaceMesh;
 
 crate::param_group! {
     /// Derived interface void/envelope geometry parameters.
@@ -49,7 +50,7 @@ crate::param_group! {
 /// 3. Negative-space sub-solvent packing-crevice mesh and volume (Å³).
 /// 4. Analytical probe-accessible buried cavities and solvent channels.
 pub fn build_interface_geometry(
-    complex: &ComplexStructure,
+    complex: &Structure,
     partition: &InterfacePartition,
     map: &InterfaceMap,
     chain_meshes: &[SurfaceMesh],

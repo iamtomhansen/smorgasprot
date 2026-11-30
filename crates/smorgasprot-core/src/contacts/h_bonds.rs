@@ -22,7 +22,7 @@
 use glam::Vec3;
 
 use crate::amino_acids::ElementExt;
-use crate::model::AtomRecord;
+use crate::structure::AtomRecord;
 use crate::physics::ContactParams;
 
 /// Baker & Hubbard (1984) / McDonald & Thornton (1994) heavy-atom hydrogen bond detector.

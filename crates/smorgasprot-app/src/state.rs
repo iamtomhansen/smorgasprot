@@ -32,7 +32,7 @@ pub use view_params::{
 use crate::camera::CameraState;
 use crate::style::Palette;
 use serde::{Deserialize, Serialize};
-use smorgasprot_core::{GlobalAtomIdx, GlobalChainIdx, GlobalResidueIdx};
+use smorgasprot_core::structure::{AtomIdx, ChainIdx, ResidueIdx};
 
 /// A closed set of labelled options, rendered by `panels::widgets::choice_combo`.
 pub trait Choice: Copy + PartialEq + 'static {
@@ -160,10 +160,10 @@ impl UiState {
 /// Hover and active selection shared across all workspace tabs (canonical complex indices).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    pub hovered_atom: Option<GlobalAtomIdx>,
-    pub selected_atom: Option<GlobalAtomIdx>,
-    pub selected_residue: Option<GlobalResidueIdx>,
-    pub selected_chain: Option<GlobalChainIdx>,
+    pub hovered_atom: Option<AtomIdx>,
+    pub selected_atom: Option<AtomIdx>,
+    pub selected_residue: Option<ResidueIdx>,
+    pub selected_chain: Option<ChainIdx>,
 }
 
 impl Selection {

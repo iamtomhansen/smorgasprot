@@ -27,7 +27,7 @@
 //!   `VdwParams` if contact/clash detection is decoupled from `physics::evaluate_contact`.
 
 use crate::amino_acids::ElementExt;
-use crate::model::AtomRecord;
+use crate::structure::AtomRecord;
 use crate::physics::ContactParams;
 
 /// Checks if two non-bonded heavy atoms violate van der Waals steric exclusion

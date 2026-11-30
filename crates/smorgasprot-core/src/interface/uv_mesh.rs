@@ -74,7 +74,8 @@ use glam::{Vec2, Vec3};
 
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane};
-use crate::model::{ComplexStructure, GlobalAtomIdx, SurfaceMesh};
+use crate::structure::{Structure, AtomIdx};
+use crate::isosurface::SurfaceMesh;
 
 crate::param_group! {
     #[desc = "How to build the sheet that marks the shape of the interface."]
@@ -142,7 +143,7 @@ const MAX_SPLIT_EDGE_TILT: f32 = 0.5;
 /// sheet's (u, v) layout matches it). Mesh normals follow `axis_u × axis_v`.
 /// Returns an empty mesh if either side has no atoms.
 pub fn build_interface_sheet_mesh(
-    complex: &ComplexStructure,
+    complex: &Structure,
     nodes: &[AtomNode],
     plane: &ProjectionPlane,
     p: &InterfaceMeshParams,
@@ -567,7 +568,7 @@ impl SheetMesh {
     /// surface, and the vertices they use. Normals are left for the caller,
     /// after vertex splitting.
     fn into_trimmed_mesh(self, field: &BisectorField, cutoff: f32) -> SurfaceMesh {
-        let nearest: Vec<(f32, GlobalAtomIdx)> = self.positions.iter().map(|&x| field.nearest_surface(x)).collect();
+        let nearest: Vec<(f32, AtomIdx)> = self.positions.iter().map(|&x| field.nearest_surface(x)).collect();
 
         let mut mesh = SurfaceMesh::default();
         let mut remap = vec![u32::MAX; self.positions.len()];
@@ -688,7 +689,7 @@ struct Atom {
     pos: Vec3,
     /// vdW radius (Å).
     radius: f32,
-    idx: GlobalAtomIdx,
+    idx: AtomIdx,
 }
 
 impl Atom {
@@ -708,7 +709,7 @@ struct BisectorField {
 
 impl BisectorField {
     /// `None` if either side has no atoms: there is no interface to bisect.
-    fn new(complex: &ComplexStructure, nodes: &[AtomNode], sigma: f32) -> Option<Self> {
+    fn new(complex: &Structure, nodes: &[AtomNode], sigma: f32) -> Option<Self> {
         let (mut side_a, mut side_b) = (Vec::new(), Vec::new());
         for node in nodes {
             let source = &complex.atoms[node.global_atom.0 as usize];
@@ -756,7 +757,7 @@ impl BisectorField {
     }
 
     /// Distance from `x` to the nearest atom surface on either side, and that atom.
-    fn nearest_surface(&self, x: Vec3) -> (f32, GlobalAtomIdx) {
+    fn nearest_surface(&self, x: Vec3) -> (f32, AtomIdx) {
         self.atoms()
             .map(|a| (a.surface_distance(x), a.idx))
             .min_by(|l, r| l.0.total_cmp(&r.0))

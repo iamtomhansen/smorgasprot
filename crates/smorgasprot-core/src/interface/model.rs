@@ -14,8 +14,10 @@
 //! are named accordingly.
 
 use super::definition::InterfaceSide;
-use crate::model::{ChainName, GlobalAtomIdx, GlobalResidueIdx, SurfaceMesh};
-pub use crate::model::EdgeKind;
+use crate::structure::{ChainName, AtomIdx, ResidueIdx};
+use crate::isosurface::SurfaceMesh;
+pub use crate::contacts::EdgeKind;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// How far the open-book hinge is from the interface plane (in Å).
@@ -90,8 +92,8 @@ pub struct InterfaceGeometry {
 pub struct ResidueTerritory {
     /// The dense index of this residue territory in the `InterfaceMap`.
     pub idx: TerritoryIdx,
-    /// The global residue index of the residue in the `ComplexStructure`.
-    pub global_residue: GlobalResidueIdx,
+    /// The global residue index of the residue in the `Structure`.
+    pub global_residue: ResidueIdx,
     /// The side of the interface to which this residue belongs.
     pub side: InterfaceSide,
     /// The chain to which this residue belongs.
@@ -138,7 +140,7 @@ pub struct ResidueTerritory {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct AtomNode {
     pub idx: AtomNodeIdx,
-    pub global_atom: GlobalAtomIdx,
+    pub global_atom: AtomIdx,
     pub territory: TerritoryIdx,
     pub side: InterfaceSide,
     /// Crystallographic isotropic B-factor (temperature factor, in A^2) or AlphaFold pLDDT (0-100).
@@ -147,7 +149,7 @@ pub struct AtomNode {
     pub complex_sasa_a2: f32,
     pub buried_sasa_a2: f32,
     pub aliphatic_score: f32,
-    pub pos_3d: [f32; 3],
+    pub pos_3d: Vec3,
     pub pos_uv_raw: [f32; 2],
     pub pos_uv: [f32; 2],
     pub is_unsatisfied_buried_polar: bool,

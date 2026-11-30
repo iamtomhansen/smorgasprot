@@ -1,6 +1,6 @@
 //! Declarative interface demarcation and atom-level group partitioning.
 
-use crate::model::{ChainName, ComplexStructure, GlobalAtomIdx};
+use crate::structure::{ChainName, Structure, AtomIdx};
 pub use crate::selection::AtomSelection;
 use serde::{Deserialize, Serialize};
 
@@ -81,9 +81,9 @@ pub struct InterfacePartition {
     #[serde(default = "InterfaceCriterion::defaults")]
     pub criteria: Vec<InterfaceCriterion>,
     /// The indices of all atoms in group A.
-    pub side_a_atoms: Vec<GlobalAtomIdx>,
+    pub side_a_atoms: Vec<AtomIdx>,
     /// The indices of all atoms in group B.
-    pub side_b_atoms: Vec<GlobalAtomIdx>,
+    pub side_b_atoms: Vec<AtomIdx>,
     /// The chain IDs of all chains to which atoms in group A belong.
     pub group_a_chains: Vec<ChainName>,
     /// The chain IDs of all chains to which atoms in group B belong.
@@ -116,7 +116,7 @@ impl InterfacePartition {
 
     /// Constructs an interface partition from whole chains and evaluates atomic membership on `complex`.
     pub fn from_chains(
-        complex: &ComplexStructure,
+        complex: &Structure,
         name: impl Into<String>,
         group_a_name: impl Into<String>,
         group_a_chains: Vec<ChainName>,
@@ -130,7 +130,7 @@ impl InterfacePartition {
 
     /// Constructs an interface partition from selection rules and evaluates atomic membership on `complex`.
     pub fn from_rules(
-        complex: &ComplexStructure,
+        complex: &Structure,
         name: impl Into<String>,
         group_a_name: impl Into<String>,
         rule_a: AtomSelection,
@@ -177,22 +177,20 @@ impl InterfacePartition {
     }
 
     /// Re-evaluates `rule_a` and `rule_b` against `complex`, updating `side_a_atoms` and `side_b_atoms`.
-    pub fn recompute_membership(&mut self, complex: &ComplexStructure) {
+    pub fn recompute_membership(&mut self, complex: &Structure) {
         self.side_a_atoms = self.rule_a.select_indices(complex);
         self.side_b_atoms = self.rule_b.select_indices(complex);
     }
 
     /// Dense lookup table of `InterfaceSide` for every atom in `complex`.
-    pub fn atom_sides(&self, complex: &ComplexStructure) -> Vec<InterfaceSide> {
+    pub fn atom_sides(&self, complex: &Structure) -> Vec<InterfaceSide> {
         let mut sides = vec![InterfaceSide::None; complex.atoms.len()];
         if self.side_a_atoms.is_empty() && self.side_b_atoms.is_empty() {
             for (i, atom) in complex.atoms.iter().enumerate() {
-                if let Some(res) = complex.residues.get(atom.residue_idx.0 as usize) {
-                    if self.rule_a.matches_atom(atom, res) {
-                        sides[i] = InterfaceSide::SideA;
-                    } else if self.rule_b.matches_atom(atom, res) {
-                        sides[i] = InterfaceSide::SideB;
-                    }
+                if self.rule_a.matches_atom(complex, atom) {
+                    sides[i] = InterfaceSide::SideA;
+                } else if self.rule_b.matches_atom(complex, atom) {
+                    sides[i] = InterfaceSide::SideB;
                 }
             }
         } else {
@@ -239,7 +237,7 @@ impl InterfacePartition {
 
     /// Precomputes a dense lookup table of `InterfaceSide` for every chain in `complex`.
     #[inline]
-    pub fn chain_sides(&self, complex: &ComplexStructure) -> Vec<InterfaceSide> {
+    pub fn chain_sides(&self, complex: &Structure) -> Vec<InterfaceSide> {
         complex
             .chains
             .iter()

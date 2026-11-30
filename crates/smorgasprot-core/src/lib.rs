@@ -3,23 +3,19 @@
 
 pub mod amino_acids;
 pub mod contacts;
-pub mod dssp;
-pub mod ingest;
+pub mod geometry;
 pub mod interface;
 pub mod isosurface;
 pub mod minimize;
-pub mod model;
 pub mod params;
 pub mod physics;
-pub mod rotamers;
 pub mod sasa;
 pub mod selection;
-pub mod spatial;
+pub mod structure;
 pub mod surface;
 
 pub use amino_acids::*;
 pub use interface::*;
-pub use model::*;
 pub use params::AnalysisParams;
 pub use selection::AtomSelection;
 

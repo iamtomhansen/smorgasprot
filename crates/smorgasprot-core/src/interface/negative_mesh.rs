@@ -24,7 +24,8 @@ use super::GeometryParams;
 use super::definition::InterfaceSide;
 use crate::isosurface::extract_dual_surface_net;
 use super::model::AtomNode;
-use crate::model::{ComplexStructure, GlobalAtomIdx, SurfaceMesh};
+use crate::structure::{Structure, AtomIdx};
+use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 
 /// Quadratic polynomial smooth-minimum of two signed distances `a` and `b` with blending radius `k`.
@@ -40,7 +41,7 @@ fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
 /// Builds a 3D negative-space triangle mesh representing the sub-solvent voids and packing
 /// crevices trapped between `SideA` and `SideB` at the interface.
 pub fn build_interface_negative_mesh(
-    complex: &ComplexStructure,
+    complex: &Structure,
     nodes: &[AtomNode],
     p: &GeometryParams,
 ) -> SurfaceMesh {
@@ -49,8 +50,8 @@ pub fn build_interface_negative_mesh(
     }
 
     // 1. Collect SideA and SideB interfacial atoms and compute the padded bounding box.
-    let mut side_a_atoms: Vec<(Vec3, f32, GlobalAtomIdx)> = Vec::new();
-    let mut side_b_atoms: Vec<(Vec3, f32, GlobalAtomIdx)> = Vec::new();
+    let mut side_a_atoms: Vec<(Vec3, f32, AtomIdx)> = Vec::new();
+    let mut side_b_atoms: Vec<(Vec3, f32, AtomIdx)> = Vec::new();
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
 
@@ -94,7 +95,7 @@ pub fn build_interface_negative_mesh(
     let mut best_dist_grid = vec![f32::INFINITY; total_pts];
 
     // 2. Splat both sides onto separate smooth-union signed distance fields.
-    let mut splat_atoms = |atoms: &[(Vec3, f32, GlobalAtomIdx)], phi: &mut [f32]| {
+    let mut splat_atoms = |atoms: &[(Vec3, f32, AtomIdx)], phi: &mut [f32]| {
         for &(center, r_i, g_atom) in atoms {
             let reach = r_i + p.void_max_gap_a + step * 1.5;
             let ix_min = (((center.x - reach - min_pt.x) * inv_step).floor() as isize).max(0) as usize;

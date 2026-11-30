@@ -2,10 +2,11 @@
 
 use crate::state::SurfaceCulling;
 use serde::Serialize;
+use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::structure::{AtomIdx, ChainIdx, ChainName, Element, ResidueIdx, Structure};
 use smorgasprot_core::{
-    AnalysisParams, AtomNode, AtomNodeIdx, ChainName, ComplexStructure, Element, GlobalAtomIdx, GlobalChainIdx,
-    GlobalResidueIdx, InterfaceGeometry, InterfaceMap, InterfacePartition, InterfaceSide, ResidueTerritory,
-    SurfaceMesh, TerritoryIdx,
+    AnalysisParams, AtomNode, AtomNodeIdx, InterfaceGeometry, InterfaceMap, InterfacePartition,
+    InterfaceSide, ResidueTerritory, TerritoryIdx,
     projection2d::FlatteningStats,
     interface::{
         CavityParams, ContourParams, GeometryParams, InterfaceMeshParams, build_interface_cavities,
@@ -33,7 +34,7 @@ pub struct ChainVisualData {
     pub ca_positions: Vec<[f32; 3]>,
     /// Global atom index for each alpha carbon in `ca_positions` (render cache, not exported).
     #[serde(skip)]
-    pub ca_atoms: Vec<GlobalAtomIdx>,
+    pub ca_atoms: Vec<AtomIdx>,
     /// Presentation-only molecular surface mesh (i.e. not used in core analysis) in plane-local space.
     #[serde(rename = "surface_mesh")]
     pub draw_surface_mesh: SurfaceMesh,
@@ -104,7 +105,7 @@ impl InterfaceViewData {
 
     /// Computes analytical flattening, void volume, metadata, and initial display meshes for a partition.
     pub fn compute(
-        complex: &ComplexStructure,
+        complex: &Structure,
         mut partition: InterfacePartition,
         draw_chain_meshes: &[SurfaceMesh],
         analysis_params: &AnalysisParams,
@@ -139,7 +140,7 @@ impl InterfaceViewData {
 
     /// Re-extracts the interface's contact-envelope meshes from updated display chain surfaces.
     /// Display only; doesn't recompute analytical metrics or maps.
-    pub fn recompute_draw_envelope(&mut self, complex: &ComplexStructure, draw_chain_meshes: &[SurfaceMesh]) {
+    pub fn recompute_draw_envelope(&mut self, complex: &Structure, draw_chain_meshes: &[SurfaceMesh]) {
         let (env_a, env_b) =
             extract_interface_envelope_meshes(draw_chain_meshes, complex, &self.partition, &self.map.nodes);
         self.draw_geometry.envelope_mesh_a = env_a;
@@ -149,7 +150,7 @@ impl InterfaceViewData {
     /// Recomputes presentation 3D boundary meshes from `draw_params` without altering `analysis_void_volume_a3`.
     pub fn recompute_draw_geometry(
         &mut self,
-        complex: &ComplexStructure,
+        complex: &Structure,
         draw_chain_meshes: &[SurfaceMesh],
         draw_params: &GeometryParams,
         sheet_params: &InterfaceMeshParams,
@@ -173,7 +174,7 @@ impl InterfaceViewData {
     /// Re-evaluates analytical partition rules, flattening, void volume, and metadata from `analysis_params`.
     pub fn recompute_analysis(
         &mut self,
-        complex: &ComplexStructure,
+        complex: &Structure,
         draw_chain_meshes: &[SurfaceMesh],
         analysis_params: &AnalysisParams,
     ) -> Result<(), String> {
@@ -198,7 +199,7 @@ impl InterfaceViewData {
 
 static NEXT_DATASET_INSTANCE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// The user-facing names and data for a [`ComplexStructure`]. All loaded data is identified and
+/// The user-facing names and data for a [`Structure`]. All loaded data is identified and
 /// labelled here.
 #[derive(Serialize, Clone, Debug)]
 pub struct ViewerDataset {
@@ -218,7 +219,7 @@ pub struct ViewerDataset {
     pub default_origin: [f32; 3],
     /// Source complex structure (retained in-memory for live recomputation; not exported).
     #[serde(skip)]
-    pub complex: Option<ComplexStructure>,
+    pub complex: Option<Structure>,
     /// Immutable analytical parameters used to compute scientific maps, stats, and void volumes.
     #[serde(skip)]
     analysis_params: AnalysisParams,
@@ -285,7 +286,7 @@ impl ViewerDataset {
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
-        complex: &ComplexStructure,
+        complex: &Structure,
         partitions: Vec<InterfacePartition>,
         analysis_params: &AnalysisParams,
     ) -> Result<Self, String> {
@@ -307,7 +308,7 @@ impl ViewerDataset {
                     ca_atoms,
                     draw_surface_mesh: build_chain_surface_mesh_with_preset(
                         complex,
-                        GlobalChainIdx(c_idx as u32),
+                        ChainIdx(c_idx as u32),
                         initial_preset,
                         &initial_draw_surface,
                     ),
@@ -496,7 +497,7 @@ impl ViewerDataset {
         for (c_idx, chain) in self.chains.iter_mut().enumerate() {
             chain.draw_surface_mesh = build_chain_surface_mesh_with_preset(
                 complex,
-                GlobalChainIdx(c_idx as u32),
+                ChainIdx(c_idx as u32),
                 self.draw_preset,
                 &self.draw_mesh,
             );
@@ -718,12 +719,12 @@ impl ViewerDataset {
     }
 
     /// Finds the active interface node corresponding to `atom`, if it is interfacial.
-    pub fn node_by_global_atom(&self, atom: GlobalAtomIdx) -> Option<&AtomNode> {
+    pub fn node_by_global_atom(&self, atom: AtomIdx) -> Option<&AtomNode> {
         self.active_interface().and_then(|i| i.map.nodes.iter().find(|n| n.global_atom == atom))
     }
 
     /// Finds the active interface territory corresponding to `residue`, if it is interfacial.
-    pub fn territory_by_global_residue(&self, residue: GlobalResidueIdx) -> Option<&ResidueTerritory> {
+    pub fn territory_by_global_residue(&self, residue: ResidueIdx) -> Option<&ResidueTerritory> {
         self.active_interface()
             .and_then(|i| i.map.territories.iter().find(|t| t.global_residue == residue))
     }
@@ -749,7 +750,7 @@ impl ViewerDataset {
 }
 
 /// Computes the world-space geometric center of all heavy atoms in `complex`.
-fn complex_centroid(complex: &ComplexStructure) -> [f32; 3] {
+fn complex_centroid(complex: &Structure) -> [f32; 3] {
     if complex.atoms.is_empty() {
         return [0.0, 0.0, 0.0];
     }
@@ -764,7 +765,7 @@ fn complex_centroid(complex: &ComplexStructure) -> [f32; 3] {
 }
 
 /// Collects one Cα position per residue in `residue_range` (residues without Cα are skipped).
-fn ca_trace(complex: &ComplexStructure, residue_range: (u32, u32)) -> (Vec<[f32; 3]>, Vec<GlobalAtomIdx>) {
+fn ca_trace(complex: &Structure, residue_range: (u32, u32)) -> (Vec<[f32; 3]>, Vec<AtomIdx>) {
     let mut positions = Vec::new();
     let mut atoms = Vec::new();
     for res in &complex.residues[residue_range.0 as usize..residue_range.1 as usize] {
@@ -772,7 +773,7 @@ fn ca_trace(complex: &ComplexStructure, residue_range: (u32, u32)) -> (Vec<[f32;
             .iter()
             .find(|a| &a.atom_name == b"CA  ")
         {
-            positions.push(a.pos_3d);
+            positions.push(a.pos_3d.to_array());
             atoms.push(a.idx);
         }
     }
@@ -780,7 +781,7 @@ fn ca_trace(complex: &ComplexStructure, residue_range: (u32, u32)) -> (Vec<[f32;
 }
 
 /// Builds metadata for one atom from the complex.
-fn atom_meta(complex: &ComplexStructure, node: &AtomNode) -> AtomMeta {
+fn atom_meta(complex: &Structure, node: &AtomNode) -> AtomMeta {
     let atom = &complex.atoms[node.global_atom.0 as usize];
     let res = &complex.residues[atom.residue_idx.0 as usize];
     AtomMeta {
@@ -788,7 +789,7 @@ fn atom_meta(complex: &ComplexStructure, node: &AtomNode) -> AtomMeta {
         atom_serial: atom.atom_serial,
         res_name: std::str::from_utf8(&res.res_name).unwrap_or("UNK").trim().to_string(),
         res_num: res.seq_num,
-        chain_id: res.chain_id.clone(),
+        chain_id: complex.chain(res.chain_idx).chain_id.clone(),
         element: atom.element,
         vdw_radius_a: atom.vdw_radius_a,
         b_factor: atom.b_factor,

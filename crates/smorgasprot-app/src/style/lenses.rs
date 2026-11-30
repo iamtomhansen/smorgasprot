@@ -9,10 +9,8 @@ use crate::state::{
 use crate::style::palette::darken;
 use crate::style::{ContactPalette, Palette};
 use egui::Color32;
-use smorgasprot_core::{
-    AminoAcid, AtomNode, BondKind, EdgeKind, InterfaceEdge, InterfaceSide, ResidueTerritory, print_three_letter_code,
-    residue_full_name,
-};
+use smorgasprot_core::{AminoAcid, AtomNode, EdgeKind, InterfaceEdge, InterfaceSide, ResidueTerritory, print_three_letter_code, residue_full_name};
+use smorgasprot_core::structure::BondKind;
 
 /// Base fill color for a 3D chain molecular surface under the active [`ChainColorLens`].
 pub fn chain_surface_color(
@@ -107,7 +105,7 @@ pub fn atom_fill_color(
 /// Evaluates a [`ColorLens`] for any atom in the complex, using its [`AtomNode`] when interfacial.
 #[allow(clippy::too_many_arguments)]
 pub fn complex_atom_color(
-    atom: &smorgasprot_core::AtomRecord,
+    atom: &smorgasprot_core::structure::AtomRecord,
     res_name: &str,
     chain_idx: usize,
     side: InterfaceSide,

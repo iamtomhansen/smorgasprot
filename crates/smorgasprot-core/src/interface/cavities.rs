@@ -32,7 +32,8 @@ use super::GeometryParams;
 use super::definition::InterfaceSide;
 use crate::isosurface::{extract_dual_surface_net, mesh_volume_area_centroid};
 use super::model::AtomNode;
-use crate::model::{ComplexStructure, GlobalAtomIdx, SurfaceMesh};
+use crate::structure::{Structure, AtomIdx};
+use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -263,7 +264,7 @@ pub fn filter_mesh_components_by_volume(mesh: &SurfaceMesh, min_volume_a3: f32) 
                 remap[u] = new_idx;
                 vertices.push(mesh.vertices[u]);
                 normals.push(mesh.normals.get(u).copied().unwrap_or([0.0, 1.0, 0.0]));
-                nearest_atom.push(mesh.nearest_atom.get(u).copied().unwrap_or(GlobalAtomIdx(0)));
+                nearest_atom.push(mesh.nearest_atom.get(u).copied().unwrap_or(AtomIdx(0)));
             }
             out[slot] = remap[u];
         }
@@ -332,7 +333,7 @@ fn dilate_probe_centers(
 
 /// Computes probe-accessible buried cavities and solvent-connected channels in the interface.
 pub fn build_interface_cavities(
-    complex: &ComplexStructure,
+    complex: &Structure,
     nodes: &[AtomNode],
     geom_p: &GeometryParams,
     p: &CavityParams,
@@ -341,8 +342,8 @@ pub fn build_interface_cavities(
         return CavityAnalysis::default();
     }
 
-    let mut side_a_atoms: Vec<(Vec3, f32, GlobalAtomIdx)> = Vec::new();
-    let mut side_b_atoms: Vec<(Vec3, f32, GlobalAtomIdx)> = Vec::new();
+    let mut side_a_atoms: Vec<(Vec3, f32, AtomIdx)> = Vec::new();
+    let mut side_b_atoms: Vec<(Vec3, f32, AtomIdx)> = Vec::new();
     let mut min_pt = Vec3::splat(f32::INFINITY);
     let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
 
@@ -559,7 +560,7 @@ pub fn build_interface_cavities(
 /// Splat atoms onto a 3D grid, updating the SDF `phi`, nearest atom indices, and best distances.
 #[allow(clippy::too_many_arguments)]
 fn splat_atoms_onto_grid(
-    atoms: &[(Vec3, f32, GlobalAtomIdx)],
+    atoms: &[(Vec3, f32, AtomIdx)],
     min_pt: Vec3,
     nx: usize,
     ny: usize,
@@ -567,7 +568,7 @@ fn splat_atoms_onto_grid(
     step: f32,
     extra_reach_a: f32,
     phi: &mut [f32],
-    nearest_atom_grid: &mut [GlobalAtomIdx],
+    nearest_atom_grid: &mut [AtomIdx],
     best_dist_grid: &mut [f32],
 ) {
     let inv_step = 1.0 / step;
@@ -668,11 +669,11 @@ fn refine_and_mesh_component(
     coarse_min_pt: Vec3,
     coarse_step: f32,
     eff_step: f32,
-    side_a_atoms: &[(Vec3, f32, GlobalAtomIdx)],
-    side_b_atoms: &[(Vec3, f32, GlobalAtomIdx)],
+    side_a_atoms: &[(Vec3, f32, AtomIdx)],
+    side_b_atoms: &[(Vec3, f32, AtomIdx)],
     void_max_gap_a: f32,
     probe_radius_a: f32,
-    fallback: GlobalAtomIdx,
+    fallback: AtomIdx,
 ) -> (SurfaceMesh, f32) {
     let mut c_min = Vec3::splat(f32::INFINITY);
     let mut c_max = Vec3::splat(f32::NEG_INFINITY);

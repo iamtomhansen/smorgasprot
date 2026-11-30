@@ -18,7 +18,7 @@
 //! - Add common post-translational modifications (e.g., `SEP`, `TPO`, `PTR`, `CSO`) if needed.
 //! - Handle explicit protonated states from e.g. NMR structures.
 
-use crate::model::BondOrder;
+use crate::structure::BondOrder;
 
 /// A single intra-residue covalent bond in a chemical component template.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

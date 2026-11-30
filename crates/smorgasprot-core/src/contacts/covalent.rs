@@ -17,12 +17,12 @@
 use super::amino_acid_bonds::residue_bonds;
 use super::ss_bonds::{SsBondParams, detect_ss_bonds};
 use crate::amino_acids::ElementExt;
-use crate::model::{AtomRecord, Bond, BondKind, BondOrder, ComplexStructure, Element};
+use crate::structure::{AtomRecord, Bond, BondKind, BondOrder, Structure, Element};
 use crate::physics::is_adjacent_backbone_pair;
-use crate::spatial::SpatialGrid;
+use crate::geometry::SpatialGrid3D;
 
 crate::param_group! {
-    /// Tunables for geometric covalent-bond detection (`detect_bonds`).
+    /// Tunables for geometric covalent-bond detection (`compute_bonds_geometric`).
     #[desc = "Paramaters affectinv the stringency of geometry-based covalent-bond detection."]
     pub struct BondParams("bonds", "Covalent Bond Detection") {
         /// Accounts for thermal motion and refinement noise in well-ordered regions.
@@ -66,7 +66,7 @@ fn is_backbone_atom_name(name: &str) -> bool {
 ///    (ligands, HETATMs, unknowns).
 /// 3. **Disulfides**: Dedicated `SG–SG` distance, angle, and dihedral perception via
 ///    [`detect_ss_bonds`].
-pub fn detect_bonds(complex: &ComplexStructure, p: &BondParams) -> Vec<Bond> {
+pub fn compute_bonds_geometric(complex: &Structure, p: &BondParams) -> Vec<Bond> {
     let mut bonds = Vec::new();
     let mut covered_residues = vec![false; complex.residues.len()];
 
@@ -135,7 +135,7 @@ pub fn detect_bonds(complex: &ComplexStructure, p: &BondParams) -> Vec<Bond> {
 
     // 3. Tier 2: Geometric fallback for non-template residues and ligands.
     let search_radius = max_bond_search_a(p);
-    let mut grid = SpatialGrid::new(search_radius);
+    let mut grid = SpatialGrid3D::new(search_radius);
     for (i, atom) in complex.atoms.iter().enumerate() {
         grid.insert(i as u32, atom.pos_3d);
     }

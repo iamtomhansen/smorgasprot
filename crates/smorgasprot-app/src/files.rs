@@ -1,7 +1,7 @@
 //! File input/output: native dialogs (via `rfd`), drag-and-drop, and file-type detection.
 //! Dropped files carry a path natively and raw bytes on the web; [`InputFile`] hides the difference.
 
-use smorgasprot_core::ingest::StructureFormat;
+use smorgasprot_core::structure::StructureFormat;
 use std::sync::Arc;
 
 /// Session file suffix; kept in sync with `persistence::session::FILE_SUFFIX` (not

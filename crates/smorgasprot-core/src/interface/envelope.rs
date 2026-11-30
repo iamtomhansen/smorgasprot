@@ -25,14 +25,16 @@
 
 use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::AtomNode;
-use crate::model::{ComplexStructure, SurfaceMesh};
+use crate::geometry::SpatialGrid3D;
+use crate::structure::Structure;
+use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 
 /// Extracts the 3D SideA and SideB interface contact envelope meshes by duplicating in-place
 /// the contact surface triangles from chain surface meshes that touch interfacial atoms.
 pub fn extract_interface_envelope_meshes(
     chain_meshes: &[SurfaceMesh],
-    complex: &ComplexStructure,
+    complex: &Structure,
     partition: &InterfacePartition,
     nodes: &[AtomNode],
 ) -> (SurfaceMesh, SurfaceMesh) {
@@ -120,8 +122,8 @@ pub fn extract_interface_envelope_meshes(
 ///
 /// Uses the canonical Gaussian distance weight `w = 0.5 Å⁻²` and returns the median of
 /// `S = (n_A · (-n_B)) * exp(-w * d²)` across `SideA → SideB` and `SideB → SideA` vertex pairs.
-/// 
-/// Uses a [`crate::spatial::SpatialGrid`] to drop O(N²) nearest-neighbor searches to O(N).
+///
+/// Uses a [`SpatialGrid3D`] to drop O(N²) nearest-neighbor searches to O(N).
 pub fn compute_shape_complementarity(envelope_a: &SurfaceMesh, envelope_b: &SurfaceMesh) -> f32 {
     /// Canonical Lawrence & Colman (1993) Gaussian distance decay weight (Å⁻²).
     const W_DECAY: f32 = 0.5;
@@ -148,17 +150,17 @@ pub fn compute_shape_complementarity(envelope_a: &SurfaceMesh, envelope_b: &Surf
     // 1. Score each vertex against its nearest opposing-side vertex via SpatialGrid.
     let mut scores = Vec::with_capacity(side_a.len() + side_b.len());
     let mut score_against = |src: &[(Vec3, Vec3)], dst: &[(Vec3, Vec3)]| {
-        let mut grid = crate::spatial::SpatialGrid::new(SC_CUTOFF_A);
+        let mut grid = SpatialGrid3D::new(SC_CUTOFF_A);
         for (idx, &(pb, _)) in dst.iter().enumerate() {
-            grid.insert(idx as u32, pb.to_array());
+            grid.insert(idx, pb);
         }
         for &(pa, na) in src {
             let mut best_d2 = f32::INFINITY;
             let mut best_nb = Vec3::ZERO;
-            grid.query_radius(pa.to_array(), SC_CUTOFF_A, |id, _pos, d2| {
+            grid.query_radius(pa, SC_CUTOFF_A, |id, _pos, d2| {
                 if d2 < best_d2 {
                     best_d2 = d2;
-                    best_nb = dst[id as usize].1;
+                    best_nb = dst[id].1;
                 }
             });
             let s = if best_d2.is_finite() {

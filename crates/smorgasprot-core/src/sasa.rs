@@ -28,8 +28,8 @@
 //! - Optionally sort neighbor lists by `r_j_sq` descending for earlier loop termination.
 
 use crate::interface::definition::InterfacePartition;
-use crate::model::ComplexStructure;
-use crate::spatial::SpatialGrid;
+use crate::structure::Structure;
+use crate::geometry::SpatialGrid3D;
 use glam::Vec3;
 
 crate::param_group! {
@@ -77,11 +77,11 @@ fn fibonacci_sphere(n: usize) -> Vec<Vec3> {
 /// Computes `AtomSasa` (unbound SASA, bound SASA, ΔSASA, and closest cross-side distance)
 /// for all atoms assigned to `SideA` or `SideB` in `partition`, ignoring `Unassigned` chains.
 pub fn compute_complex_sasa(
-    complex: &ComplexStructure,
+    structure: &Structure,
     partition: &InterfacePartition,
     p: &SasaParams,
 ) -> Vec<AtomSasa> {
-    let n_atoms = complex.atoms.len();
+    let n_atoms = structure.atoms.len();
     let mut results = vec![
         AtomSasa {
             min_cross_dist_a: f32::INFINITY,
@@ -90,11 +90,11 @@ pub fn compute_complex_sasa(
         n_atoms
     ];
 
-    let atom_sides = partition.atom_sides(complex);
+    let atom_sides = partition.atom_sides(structure);
 
     // 1. Index all assigned (SideA and SideB) heavy atoms into a 3D spatial grid.
-    let mut grid = SpatialGrid::new(p.grid_resolution_a);
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    let mut grid = SpatialGrid3D::new(p.grid_resolution_a);
+    for (i, atom) in structure.atoms.iter().enumerate() {
         if atom_sides[i].is_assigned() {
             grid.insert(i as u32, atom.pos_3d);
         }
@@ -105,7 +105,7 @@ pub fn compute_complex_sasa(
     let weight_per_pt = 4.0 * std::f32::consts::PI / (p.sphere_points as f32);
 
     const NEAR_INTERFACE_CUTOFF_A: f32 = 6.5;
-    let max_vdw = complex
+    let max_vdw = structure
         .atoms
         .iter()
         .map(|a| a.vdw_radius_a)
@@ -114,13 +114,13 @@ pub fn compute_complex_sasa(
     let mut same_neighbors: Vec<(Vec3, f32)> = Vec::with_capacity(64);
     let mut cross_neighbors: Vec<(Vec3, f32)> = Vec::with_capacity(64);
 
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    for (i, atom) in structure.atoms.iter().enumerate() {
         let side_i = atom_sides[i];
         if !side_i.is_assigned() {
             continue;
         }
 
-        let pos_i = Vec3::from(atom.pos_3d);
+        let pos_i = atom.pos_3d;
         // Solvent-expanded radius R_i = r_vdW + r_probe
         let r_i = atom.vdw_radius_a + p.probe_radius_a;
         // Upper bound on distance at which any neighbor's expanded sphere R_j can intersect R_i,
@@ -133,12 +133,12 @@ pub fn compute_complex_sasa(
 
         // 2. Partition nearby atoms into same-side neighbors (intra-partner occlusion)
         //    and opposite-side neighbors (cross-interface occlusion).
-        grid.query_radius(atom.pos_3d, query_reach, |j_u32, pos_j_arr, d2| {
+        grid.query_radius(atom.pos_3d, query_reach, |j_u32, pos_j, d2| {
             let j = j_u32 as usize;
             if i == j {
                 return;
             }
-            let other = &complex.atoms[j];
+            let other = &structure.atoms[j];
             let side_j = atom_sides[j];
             if !side_j.is_assigned() {
                 return;
@@ -149,7 +149,6 @@ pub fn compute_complex_sasa(
                 min_cross_d2 = d2;
             }
             if d2 < max_d * max_d {
-                let pos_j = Vec3::from(pos_j_arr);
                 if side_j == side_i {
                     same_neighbors.push((pos_j, r_j * r_j));
                 } else {

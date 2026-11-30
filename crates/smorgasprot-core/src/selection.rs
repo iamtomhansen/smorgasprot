@@ -1,6 +1,6 @@
 //! Declarative selection algebra and atom query engine for molecular complexes.
 
-use crate::model::{AtomRecord, ChainName, ComplexStructure, Element, GlobalAtomIdx, ResidueRecord};
+use crate::structure::{AtomIdx, AtomRecord, ChainName, Element, Structure};
 use serde::{Deserialize, Serialize};
 use std::ops::{BitAnd, BitOr, Not, Sub};
 
@@ -46,8 +46,8 @@ pub enum AtomSelection {
     Heavy,
     /// Explicit list of atom serial numbers (from source PDB/mmCIF, 1-based).
     AtomSerials(Vec<usize>),
-    /// Explicit list of internal GlobalAtomIdx.
-    ExplicitAtoms(Vec<GlobalAtomIdx>),
+    /// Explicit list of atom indices.
+    ExplicitAtoms(Vec<AtomIdx>),
     /// Logical AND (intersection) of two selections.
     And(Box<AtomSelection>, Box<AtomSelection>),
     /// Logical OR (union) of two selections.
@@ -80,7 +80,7 @@ impl AtomSelection {
     pub fn atom_serials(serials: impl IntoIterator<Item = usize>) -> Self {
         Self::AtomSerials(serials.into_iter().collect())
     }
-    pub fn explicit(atoms: impl IntoIterator<Item = GlobalAtomIdx>) -> Self {
+    pub fn explicit(atoms: impl IntoIterator<Item = AtomIdx>) -> Self {
         Self::ExplicitAtoms(atoms.into_iter().collect())
     }
 
@@ -104,18 +104,20 @@ impl AtomSelection {
         Self::Difference(Box::new(self), Box::new(other))
     }
 
-    /// Evaluates whether an atom in its parent residue matches this selection.
-    pub fn matches_atom(&self, atom: &AtomRecord, res: &ResidueRecord) -> bool {
+    /// Evaluates whether `atom` of `structure` matches this selection.
+    pub fn matches_atom(&self, structure: &Structure, atom: &AtomRecord) -> bool {
+        let res = structure.residue(atom.residue_idx);
+        let chain_id = &structure.chain(res.chain_idx).chain_id;
         match self {
             Self::All => true,
             Self::None => false,
-            Self::Chain(c) => &res.chain_id == c,
-            Self::Chains(cs) => cs.iter().any(|c| c == &res.chain_id),
+            Self::Chain(c) => chain_id == c,
+            Self::Chains(cs) => cs.contains(chain_id),
             Self::ResidueRange { chain, start, end } => {
-                &res.chain_id == chain && res.seq_num >= *start && res.seq_num <= *end
+                chain_id == chain && (*start..=*end).contains(&res.seq_num)
             }
             Self::Residues { chain, seq_nums } => {
-                &res.chain_id == chain && seq_nums.contains(&res.seq_num)
+                chain_id == chain && seq_nums.contains(&res.seq_num)
             }
             Self::ResidueName(name) => match_name_bytes(&res.res_name, name),
             Self::AtomName(name) => match_name_bytes(&atom.atom_name, name),
@@ -129,37 +131,28 @@ impl AtomSelection {
             Self::Heavy => atom.element != Element::H,
             Self::AtomSerials(serials) => serials.contains(&atom.atom_serial),
             Self::ExplicitAtoms(indices) => indices.contains(&atom.idx),
-            Self::And(a, b) => a.matches_atom(atom, res) && b.matches_atom(atom, res),
-            Self::Or(a, b) => a.matches_atom(atom, res) || b.matches_atom(atom, res),
-            Self::Not(a) => !a.matches_atom(atom, res),
-            Self::Difference(a, b) => a.matches_atom(atom, res) && !b.matches_atom(atom, res),
+            Self::And(a, b) => a.matches_atom(structure, atom) && b.matches_atom(structure, atom),
+            Self::Or(a, b) => a.matches_atom(structure, atom) || b.matches_atom(structure, atom),
+            Self::Not(a) => !a.matches_atom(structure, atom),
+            Self::Difference(a, b) => {
+                a.matches_atom(structure, atom) && !b.matches_atom(structure, atom)
+            }
         }
     }
 
-    /// Evaluates this selection across all atoms in `complex`, returning matching indices.
-    pub fn select_indices(&self, complex: &ComplexStructure) -> Vec<GlobalAtomIdx> {
-        let mut result = Vec::new();
-        for atom in &complex.atoms {
-            if let Some(res) = complex.residues.get(atom.residue_idx.0 as usize) {
-                if self.matches_atom(atom, res) {
-                    result.push(atom.idx);
-                }
-            }
-        }
-        result
+    /// Evaluates this selection across all atoms in `structure`, returning matching indices.
+    pub fn select_indices(&self, structure: &Structure) -> Vec<AtomIdx> {
+        structure
+            .atoms
+            .iter()
+            .filter(|atom| self.matches_atom(structure, atom))
+            .map(|atom| atom.idx)
+            .collect()
     }
 
-    /// Evaluates this selection across all atoms in `complex`, returning a boolean mask.
-    pub fn select_mask(&self, complex: &ComplexStructure) -> Vec<bool> {
-        let mut mask = vec![false; complex.atoms.len()];
-        for (i, atom) in complex.atoms.iter().enumerate() {
-            if let Some(res) = complex.residues.get(atom.residue_idx.0 as usize) {
-                if self.matches_atom(atom, res) {
-                    mask[i] = true;
-                }
-            }
-        }
-        mask
+    /// Evaluates this selection across all atoms in `structure`, returning a boolean mask.
+    pub fn select_mask(&self, structure: &Structure) -> Vec<bool> {
+        structure.atoms.iter().map(|atom| self.matches_atom(structure, atom)).collect()
     }
 }
 

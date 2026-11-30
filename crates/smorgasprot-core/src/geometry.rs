@@ -1,0 +1,12 @@
+//! Geometry utilities for 2D and 3D space.
+
+mod angles;
+mod grid;
+mod marching_squares;
+mod spatial_grid;
+mod surface_nets;
+
+pub use angles::{angle_deg, dihedral_deg};
+pub use grid::{CUBE_CORNERS, CUBE_EDGES, Grid2, Grid3};
+pub use spatial_grid::{SpatialGrid2D, SpatialGrid3D};
+pub use surface_nets::{Smoothing, SurfaceNet3, surface_net_2d, surface_net_3d};

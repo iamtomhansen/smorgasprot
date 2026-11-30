@@ -29,11 +29,11 @@ use crate::interface::definition::{InterfacePartition, InterfaceSide};
 use crate::interface::model::{
     AtomInteraction, AtomNode, AtomNodeIdx, EdgeKind, InterfaceEdge, ResidueTerritory, TerritoryIdx,
 };
-use crate::model::{
-    AtomRecord, BondKind, ComplexStructure, Element, GlobalResidueIdx, ResidueRecord, SecStruct,
+use crate::structure::{
+    AtomRecord, BondKind, Structure, Element, ResidueIdx, ResidueRecord, SecStruct,
 };
 use crate::sasa::{SasaParams, compute_complex_sasa};
-use crate::spatial::SpatialGrid;
+use crate::geometry::SpatialGrid3D;
 use glam::Vec3;
 
 use crate::contacts::h_bonds::is_hydrogen_bond_baker_hubbard;
@@ -136,9 +136,9 @@ pub fn classify_pair_edge(
 /// - For `Ser OG`, the covalent base is `CB`.
 /// - For `Glu OE1/OE2`, the covalent base is `CD`.
 /// - For backbone `O`, the covalent base is `C`; for backbone `N`, the covalent base is `CA`.
-pub fn precompute_covalent_base_positions(complex: &ComplexStructure) -> Vec<Option<Vec3>> {
-    let mut bases: Vec<Option<(Vec3, f32)>> = vec![None; complex.atoms.len()];
-    let pos = |idx: u32| Vec3::from(complex.atoms[idx as usize].pos_3d);
+pub fn precompute_covalent_base_positions(structure: &Structure) -> Vec<Option<Vec3>> {
+    let mut bases: Vec<Option<(Vec3, f32)>> = vec![None; structure.atoms.len()];
+    let pos = |idx: u32| Vec3::from(structure.atoms[idx as usize].pos_3d);
 
     let mut consider = |i: u32, j: u32| {
         let (pi, pj) = (pos(i), pos(j));
@@ -148,8 +148,8 @@ pub fn precompute_covalent_base_positions(complex: &ComplexStructure) -> Vec<Opt
             *slot = Some((pj, d2));
         }
     };
-    for bond in &complex.bonds {
-        let same_residue = complex.atoms[bond.a.0 as usize].residue_idx == complex.atoms[bond.b.0 as usize].residue_idx;
+    for bond in &structure.bonds {
+        let same_residue = structure.atoms[bond.a.0 as usize].residue_idx == structure.atoms[bond.b.0 as usize].residue_idx;
         if !same_residue {
             continue;
         }
@@ -237,22 +237,22 @@ pub fn fermi_distance_kernel(dist_a: f32, p: &ContactParams) -> f32 {
 /// with the exact **UCSF ChimeraX / Laguerre et al. (1997) Fermi distance-decay kernel** [`fermi_distance_kernel`]
 /// over all neighboring non-same-residue apolar atoms within `p.aliphatic_env_radius_a`:
 pub fn compute_aliphatic_packing_scores(
-    complex: &ComplexStructure,
+    structure: &Structure,
     partition: &InterfacePartition,
     p: &ContactParams,
 ) -> Vec<f32> {
-    let n_atoms = complex.atoms.len();
+    let n_atoms = structure.atoms.len();
     let mut scores = vec![0.0_f32; n_atoms];
     let mut weights = vec![0.0_f32; n_atoms];
 
-    let atom_sides = partition.atom_sides(complex);
+    let atom_sides = partition.atom_sides(structure);
 
-    let mut grid = SpatialGrid::new(p.aliphatic_env_radius_a);
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    let mut grid = SpatialGrid3D::new(p.aliphatic_env_radius_a);
+    for (i, atom) in structure.atoms.iter().enumerate() {
         if !atom_sides[i].is_assigned() {
             continue;
         }
-        let res = &complex.residues[atom.residue_idx.0 as usize];
+        let res = &structure.residues[atom.residue_idx.0 as usize];
         let w = intrinsic_aliphatic_weight(atom, res);
         weights[i] = w;
         if w > 0.0 {
@@ -260,7 +260,7 @@ pub fn compute_aliphatic_packing_scores(
         }
     }
 
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    for (i, atom) in structure.atoms.iter().enumerate() {
         if !atom_sides[i].is_assigned() {
             continue;
         }
@@ -269,7 +269,7 @@ pub fn compute_aliphatic_packing_scores(
 
         grid.query_radius(atom.pos_3d, p.aliphatic_env_radius_a, |j_u32, _pos_j, d2| {
             let j = j_u32 as usize;
-            if complex.atoms[j].residue_idx == res_i {
+            if structure.atoms[j].residue_idx == res_i {
                 return;
             }
             let dist = d2.sqrt();
@@ -284,18 +284,18 @@ pub fn compute_aliphatic_packing_scores(
 
 /// Distance from each assigned atom to its nearest opposite-side atom, or `INFINITY` beyond `reach_a`.
 /// Searched independently of SASA, whose neighbor query stops near 5 Å.
-fn min_cross_distances(complex: &ComplexStructure, atom_sides: &[InterfaceSide], reach_a: Option<f32>) -> Vec<f32> {
-    let mut dists = vec![f32::INFINITY; complex.atoms.len()];
+fn min_cross_distances(structure: &Structure, atom_sides: &[InterfaceSide], reach_a: Option<f32>) -> Vec<f32> {
+    let mut dists = vec![f32::INFINITY; structure.atoms.len()];
     let Some(reach_a) = reach_a.filter(|r| *r > 0.0) else {
         return dists;
     };
-    let mut grid = SpatialGrid::new(reach_a);
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    let mut grid = SpatialGrid3D::new(reach_a);
+    for (i, atom) in structure.atoms.iter().enumerate() {
         if atom_sides[i].is_assigned() {
             grid.insert(i as u32, atom.pos_3d);
         }
     }
-    for (i, atom) in complex.atoms.iter().enumerate() {
+    for (i, atom) in structure.atoms.iter().enumerate() {
         let side = atom_sides[i];
         if !side.is_assigned() {
             continue;
@@ -312,26 +312,26 @@ fn min_cross_distances(complex: &ComplexStructure, atom_sides: &[InterfaceSide],
 }
 
 /// Extracts the 3D interfacial atom nodes, residue groups, and classified 3D interaction edges
-/// from `complex` using the active `partition`.
+/// from `structure` using the active `partition`.
 pub fn extract_3d_interface_graph(
-    complex: &ComplexStructure,
+    structure: &Structure,
     partition: &InterfacePartition,
     sasa_p: &SasaParams,
     p: &ContactParams,
 ) -> Result<(Vec<ResidueTerritory>, Vec<AtomNode>, Vec<InterfaceEdge>), String> {
-    let sasa_vec = compute_complex_sasa(complex, partition, sasa_p);
-    let aliphatic_scores = compute_aliphatic_packing_scores(complex, partition, p);
+    let sasa_vec = compute_complex_sasa(structure, partition, sasa_p);
+    let aliphatic_scores = compute_aliphatic_packing_scores(structure, partition, p);
 
     let multi_chain_a = partition.group_a_chains.len() > 1;
     let multi_chain_b = partition.group_b_chains.len() > 1;
-    let atom_sides = partition.atom_sides(complex);
-    let cross_dists = min_cross_distances(complex, &atom_sides, partition.max_proximity_cutoff_a());
+    let atom_sides = partition.atom_sides(structure);
+    let cross_dists = min_cross_distances(structure, &atom_sides, partition.max_proximity_cutoff_a());
 
-    let mut res_to_territory: HashMap<GlobalResidueIdx, TerritoryIdx> = HashMap::new();
+    let mut res_to_territory: HashMap<ResidueIdx, TerritoryIdx> = HashMap::new();
     let mut territories: Vec<ResidueTerritory> = Vec::new();
     let mut nodes: Vec<AtomNode> = Vec::new();
 
-    for (a_idx, atom) in complex.atoms.iter().enumerate() {
+    for (a_idx, atom) in structure.atoms.iter().enumerate() {
         let side = atom_sides[a_idx];
         if !side.is_assigned() {
             continue;
@@ -343,7 +343,8 @@ pub fn extract_3d_interface_graph(
 
         let terr_idx = *res_to_territory.entry(atom.residue_idx).or_insert_with(|| {
             let t_idx = TerritoryIdx(territories.len() as u32);
-            let res = &complex.residues[atom.residue_idx.0 as usize];
+            let res = structure.residue(atom.residue_idx);
+            let chain_id = &structure.chain(res.chain_idx).chain_id;
             let title_name = print_three_letter_code(&res.res_name);
             let ins_str = if res.ins_code == ' ' {
                 String::new()
@@ -356,12 +357,12 @@ pub fn extract_3d_interface_graph(
                 InterfaceSide::None => false,
             };
             let label_top = if prefix_chain {
-                format!("{}:{title_name} {}{ins_str}", res.chain_id, res.seq_num)
+                format!("{chain_id}:{title_name} {}{ins_str}", res.seq_num)
             } else {
                 format!("{title_name} {}{ins_str}", res.seq_num)
             };
             let label_bottom = match res.sec_struct {
-                SecStruct::Helix => "helix".to_string(),
+                SecStruct::Helix(_) => "helix".to_string(),
                 SecStruct::Sheet => "sheet".to_string(),
                 SecStruct::Loop => "loop".to_string(),
             };
@@ -369,7 +370,7 @@ pub fn extract_3d_interface_graph(
                 idx: t_idx,
                 global_residue: atom.residue_idx,
                 side,
-                chain_id: res.chain_id.clone(),
+                chain_id: chain_id.clone(),
                 label_top,
                 label_bottom,
                 member_atoms: Vec::new(),
@@ -417,12 +418,12 @@ pub fn extract_3d_interface_graph(
     }
 
     // Classify all 3D first-shell pairs and populate vectorized node.interactions
-    let covalent_bases = precompute_covalent_base_positions(complex);
+    let covalent_bases = precompute_covalent_base_positions(structure);
     let bonded_pairs: HashMap<(u32, u32), BondKind> =
-        complex.bonds.iter().map(|b| ((b.a.0.min(b.b.0), b.a.0.max(b.b.0)), b.kind)).collect();
+        structure.bonds.iter().map(|b| ((b.a.0.min(b.b.0), b.a.0.max(b.b.0)), b.kind)).collect();
     // Per-atom bonded neighbors, for the 1-3 exclusion test below.
     let mut neighbors: HashMap<u32, Vec<u32>> = HashMap::new();
-    for bond in &complex.bonds {
+    for bond in &structure.bonds {
         neighbors.entry(bond.a.0).or_default().push(bond.b.0);
         neighbors.entry(bond.b.0).or_default().push(bond.a.0);
     }
@@ -436,8 +437,8 @@ pub fn extract_3d_interface_graph(
     for i in 0..nodes.len() {
         let pi = Vec3::from(nodes[i].pos_3d);
         let g_i = nodes[i].global_atom.0 as usize;
-        let atom_i = &complex.atoms[g_i];
-        let res_i = &complex.residues[atom_i.residue_idx.0 as usize];
+        let atom_i = &structure.atoms[g_i];
+        let res_i = &structure.residues[atom_i.residue_idx.0 as usize];
         let base_i = covalent_bases[g_i];
 
         for j in (i + 1)..nodes.len() {
@@ -448,8 +449,8 @@ pub fn extract_3d_interface_graph(
             }
 
             let g_j = nodes[j].global_atom.0 as usize;
-            let atom_j = &complex.atoms[g_j];
-            let res_j = &complex.residues[atom_j.residue_idx.0 as usize];
+            let atom_j = &structure.atoms[g_j];
+            let res_j = &structure.residues[atom_j.residue_idx.0 as usize];
             let base_j = covalent_bases[g_j];
             let bonded = bonded_pairs.get(&((g_i as u32).min(g_j as u32), (g_i as u32).max(g_j as u32))).copied();
             let one_bond_removed = bonded.is_none() && shares_bonded_neighbor(g_i as u32, g_j as u32);
@@ -492,7 +493,7 @@ pub fn extract_3d_interface_graph(
 
     // Mark buried unsatisfied polar atoms (polar N/O buried at interface with 0 H-bonds or salt bridges)
     for node in &mut nodes {
-        let atom = &complex.atoms[node.global_atom.0 as usize];
+        let atom = &structure.atoms[node.global_atom.0 as usize];
         let has_polar_satisfaction = node
             .interactions
             .iter()
@@ -515,13 +516,13 @@ pub fn extract_3d_interface_graph(
 mod tests {
     use super::*;
     use crate::interface::definition::InterfaceCriterion;
-    use crate::ingest::load_complex;
+    use crate::structure::load_structure;
     use crate::params::AnalysisParams;
 
     /// Brute-force nearest opposite-side distance, to validate the grid search at any cutoff.
-    fn brute_cross_dist(complex: &ComplexStructure, sides: &[InterfaceSide], i: usize) -> f32 {
-        let pi = Vec3::from(complex.atoms[i].pos_3d);
-        complex
+    fn brute_cross_dist(structure: &Structure, sides: &[InterfaceSide], i: usize) -> f32 {
+        let pi = Vec3::from(structure.atoms[i].pos_3d);
+        structure
             .atoms
             .iter()
             .enumerate()
@@ -532,19 +533,19 @@ mod tests {
 
     #[test]
     fn proximity_criterion_matches_brute_force_beyond_sasa_reach() {
-        let complex = load_complex("../../examples/7JVB.cif").unwrap();
-        let base = InterfacePartition::from_chains(&complex, "t", "A", vec!["A".into()], "B", vec!["C".into()]);
-        let sides = base.atom_sides(&complex);
+        let structure = load_structure("../../examples/7JVB.cif").unwrap();
+        let base = InterfacePartition::from_chains(&structure, "t", "A", vec!["A".into()], "B", vec!["C".into()]);
+        let sides = base.atom_sides(&structure);
         let p = AnalysisParams::default();
 
         let mut counts = Vec::new();
         for cutoff_a in [4.5_f32, 8.0] {
             let part = base.clone().with_criteria(vec![InterfaceCriterion::Proximity { cutoff_a }]);
-            let (_, nodes, _) = extract_3d_interface_graph(&complex, &part, &p.sasa, &p.contacts).unwrap();
+            let (_, nodes, _) = extract_3d_interface_graph(&structure, &part, &p.sasa, &p.contacts).unwrap();
             let included: std::collections::HashSet<usize> =
                 nodes.iter().map(|n| n.global_atom.0 as usize).collect();
-            for i in (0..complex.atoms.len()).filter(|&i| sides[i].is_assigned()) {
-                let d = brute_cross_dist(&complex, &sides, i);
+            for i in (0..structure.atoms.len()).filter(|&i| sides[i].is_assigned()) {
+                let d = brute_cross_dist(&structure, &sides, i);
                 // Skip pairs within float noise of the cutoff.
                 if (d - cutoff_a).abs() > 1e-3 {
                     assert_eq!(included.contains(&i), d <= cutoff_a, "atom {i} at {d} Å, cutoff {cutoff_a} Å");

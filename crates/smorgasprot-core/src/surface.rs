@@ -16,8 +16,9 @@
 //!   producing a single-layer, watertight, non-overlapping manifold mesh with analytical gradient
 //!   normals).
 
-use crate::model::{GlobalChainIdx, ComplexStructure, GlobalAtomIdx, SurfaceMesh};
-use crate::spatial::SpatialGrid;
+use crate::structure::{ChainIdx, Structure, AtomIdx};
+use crate::isosurface::SurfaceMesh;
+use crate::geometry::{Grid3, Smoothing, SpatialGrid3D, surface_net_3d};
 use glam::Vec3;
 
 crate::param_group! {
@@ -221,29 +222,14 @@ pub fn voxel_spacing_for_preset(preset: GeodesicPreset) -> f32 {
     }
 }
 
-/// Emits two counter-clockwise triangles for a quad connecting 4 dual vertices around a sign-changing grid edge.
-#[inline]
-fn emit_quad(triangles: &mut Vec<[u32; 3]>, v0: u32, v1: u32, v2: u32, v3: u32, flip: bool) {
-    if v0 == u32::MAX || v1 == u32::MAX || v2 == u32::MAX || v3 == u32::MAX {
-        return;
-    }
-    if flip {
-        triangles.push([v0, v2, v1]);
-        triangles.push([v0, v3, v2]);
-    } else {
-        triangles.push([v0, v1, v2]);
-        triangles.push([v0, v2, v3]);
-    }
-}
-
 /// Builds a 3D molecular surface triangle mesh for a single chain in `complex`
 /// using [`GeodesicPreset::default()`].
 ///
-/// Every surface vertex records its `nearest_atom: GlobalAtomIdx` so that live changes to
+/// Every surface vertex records its `nearest_atom: AtomIdx` so that live changes to
 /// `SideA` / `SideB` chain assignments immediately highlight interfacial surface vertices in O(1).
 pub fn build_chain_surface_mesh(
-    complex: &ComplexStructure,
-    chain_idx: GlobalChainIdx,
+    complex: &Structure,
+    chain_idx: ChainIdx,
     p: &SurfaceParams,
 ) -> SurfaceMesh {
     build_chain_surface_mesh_with_preset(complex, chain_idx, GeodesicPreset::default(), p)
@@ -265,8 +251,8 @@ pub fn build_chain_surface_mesh(
 ///    typical protein chain produces only ~1,100–1,400 clean triangles (vs. >8,000 overlapping
 ///    sphere triangles).
 pub fn build_chain_surface_mesh_with_preset(
-    complex: &ComplexStructure,
-    chain_idx: GlobalChainIdx,
+    complex: &Structure,
+    chain_idx: ChainIdx,
     preset: GeodesicPreset,
     params: &SurfaceParams,
 ) -> SurfaceMesh {
@@ -293,18 +279,15 @@ pub fn build_chain_surface_mesh_with_preset(
     min_pt -= Vec3::splat(grid_margin_a);
     max_pt += Vec3::splat(grid_margin_a);
 
-    let nx = (((max_pt.x - min_pt.x) * inv_step).ceil() as usize + 1).max(4);
-    let ny = (((max_pt.y - min_pt.y) * inv_step).ceil() as usize + 1).max(4);
-    let nz = (((max_pt.z - min_pt.z) * inv_step).ceil() as usize + 1).max(4);
-    let stride_z = 1usize;
-    let stride_y = nz;
-    let stride_x = ny * nz;
-    let total_grid_pts = nx * ny * nz;
+    let grid = Grid3::covering(min_pt, max_pt, step, 4);
+    let (nx, ny, nz) = (grid.nx, grid.ny, grid.nz);
+    let [stride_x, stride_y, _] = grid.strides();
+    let total_grid_pts = grid.len();
 
     // 2. Initialize 3D SDF grid and nearest-atom ownership grid
     // Splat each atom into its local bounding box of grid points in O(N_atoms) time
     let mut sdf = vec![10.0_f32; total_grid_pts];
-    let mut nearest_atom_grid = vec![GlobalAtomIdx(start_atom as u32); total_grid_pts];
+    let mut nearest_atom_grid = vec![AtomIdx(start_atom as u32); total_grid_pts];
     let mut best_raw_dist = vec![f32::INFINITY; total_grid_pts];
 
     // The reach of an atom's smooth influence on grid points includes:
@@ -349,7 +332,7 @@ pub fn build_chain_surface_mesh_with_preset(
                     sdf[g_idx] = smin_poly_3d(sdf[g_idx], d_surf, params.smooth_union_k_a);
                     if d_surf < best_raw_dist[g_idx] {
                         best_raw_dist[g_idx] = d_surf;
-                        nearest_atom_grid[g_idx] = GlobalAtomIdx(a_idx as u32);
+                        nearest_atom_grid[g_idx] = AtomIdx(a_idx as u32);
                     }
                 }
             }
@@ -444,198 +427,40 @@ pub fn build_chain_surface_mesh_with_preset(
         }
     }
 
-    // 4. Dual Surface Nets: place one dual vertex inside every voxel cell (ix, iy, iz) that
-    //    straddles the zero-level isosurface (having both phi < 0 and phi >= 0 corners)
-    let cube_corners: [[usize; 3]; 8] = [
-        [0, 0, 0],
-        [1, 0, 0],
-        [1, 1, 0],
-        [0, 1, 0],
-        [0, 0, 1],
-        [1, 0, 1],
-        [1, 1, 1],
-        [0, 1, 1],
-    ];
-    let cube_edges: [[usize; 2]; 12] = [
-        [0, 1],
-        [1, 2],
-        [2, 3],
-        [3, 0],
-        [4, 5],
-        [5, 6],
-        [6, 7],
-        [7, 4],
-        [0, 4],
-        [1, 5],
-        [2, 6],
-        [3, 7],
-    ];
-
-    let mut cell_to_vert = vec![u32::MAX; total_grid_pts];
-    let mut dual_positions: Vec<Vec3> = Vec::new();
-    let mut dual_cell_min: Vec<Vec3> = Vec::new();
-    let mut dual_nearest_atom: Vec<GlobalAtomIdx> = Vec::new();
-
-    for ix in 0..(nx - 1) {
-        for iy in 0..(ny - 1) {
-            for iz in 0..(nz - 1) {
-                let mut corner_vals = [0.0_f32; 8];
-                let mut mask = 0u8;
-                let mut best_corner_dist = f32::INFINITY;
-                let mut cell_atom = GlobalAtomIdx(start_atom as u32);
-
-                for (c_idx, &[cx, cy, cz]) in cube_corners.iter().enumerate() {
-                    let g_idx = (ix + cx) * stride_x + (iy + cy) * stride_y + (iz + cz);
-                    let val = sdf[g_idx];
-                    corner_vals[c_idx] = val;
-                    if val < 0.0 {
-                        mask |= 1 << c_idx;
-                    }
-                    if best_raw_dist[g_idx] < best_corner_dist {
-                        best_corner_dist = best_raw_dist[g_idx];
-                        cell_atom = nearest_atom_grid[g_idx];
-                    }
-                }
-
-                if mask == 0 || mask == 0xFF {
-                    continue;
-                }
-
-                // Average the zero-crossing positions across all straddling edges of the voxel cube
-                let base_pos = min_pt + Vec3::new(ix as f32, iy as f32, iz as f32) * step;
-                let mut cross_sum = Vec3::ZERO;
-                let mut cross_count = 0.0_f32;
-
-                for &[c0, c1] in &cube_edges {
-                    let v0 = corner_vals[c0];
-                    let v1 = corner_vals[c1];
-                    if (v0 < 0.0) != (v1 < 0.0) {
-                        let denom = v0 - v1;
-                        let t = if denom.abs() > 1e-6 {
-                            (v0 / denom).clamp(0.0, 1.0)
-                        } else {
-                            0.5
-                        };
-                        let p0 = Vec3::new(
-                            cube_corners[c0][0] as f32,
-                            cube_corners[c0][1] as f32,
-                            cube_corners[c0][2] as f32,
-                        );
-                        let p1 = Vec3::new(
-                            cube_corners[c1][0] as f32,
-                            cube_corners[c1][1] as f32,
-                            cube_corners[c1][2] as f32,
-                        );
-                        cross_sum += base_pos + p0.lerp(p1, t) * step;
-                        cross_count += 1.0;
-                    }
-                }
-
-                if cross_count > 0.0 {
-                    let v_idx = dual_positions.len() as u32;
-                    dual_positions.push(cross_sum / cross_count);
-                    dual_cell_min.push(base_pos);
-                    dual_nearest_atom.push(cell_atom);
-                    cell_to_vert[ix * stride_x + iy * stride_y + iz] = v_idx;
-                }
-            }
-        }
-    }
-
-    if dual_positions.is_empty() {
+    // 4. Extract the zero-isosurface (Gibson 1998 constrained elastic surface net); smoothing keeps
+    //    each vertex inside its voxel cell so single-atom bulges cannot collapse past neighbors.
+    let net = surface_net_3d(&grid, &sdf, Smoothing { passes: params.smooth_passes, factor: 0.45 });
+    if net.positions.is_empty() {
         return SurfaceMesh::default();
     }
+    let triangles = net.triangles;
+    let mut dual_positions = net.positions;
+    let dual_cell_min: Vec<Vec3> = net.cells.iter().map(|&[ix, iy, iz]| grid.point(ix, iy, iz)).collect();
 
-    // 5. Emit dual quads (split into 2 triangles) for every grid edge that changes sign.
-    // Each direction iterates over its full valid range so no sign-changing edges are dropped.
-    let mut triangles: Vec<[u32; 3]> = Vec::with_capacity(dual_positions.len() * 2);
-
-    // X-directed edges: from (ix, iy, iz) to (ix + 1, iy, iz)
-    for ix in 0..(nx - 1) {
-        for iy in 1..(ny - 1) {
-            for iz in 1..(nz - 1) {
-                let g0 = ix * stride_x + iy * stride_y + iz;
-                let s0 = sdf[g0] < 0.0;
-                let sx = sdf[g0 + stride_x] < 0.0;
-                if s0 != sx {
-                    let c0 = cell_to_vert[ix * stride_x + (iy - 1) * stride_y + (iz - 1)];
-                    let c1 = cell_to_vert[ix * stride_x + iy * stride_y + (iz - 1)];
-                    let c2 = cell_to_vert[ix * stride_x + iy * stride_y + iz];
-                    let c3 = cell_to_vert[ix * stride_x + (iy - 1) * stride_y + iz];
-                    emit_quad(&mut triangles, c0, c1, c2, c3, !s0);
+    // 5. Seed each vertex's nearest atom from its cell corners (kept when no atom is in reach of
+    //    the projection below).
+    let mut dual_nearest_atom: Vec<AtomIdx> = net
+        .cells
+        .iter()
+        .map(|&[ix, iy, iz]| {
+            let mut atom = AtomIdx(start_atom as u32);
+            let mut best = f32::INFINITY;
+            for g in grid.cell_corners(ix, iy, iz) {
+                if best_raw_dist[g] < best {
+                    best = best_raw_dist[g];
+                    atom = nearest_atom_grid[g];
                 }
             }
-        }
-    }
-
-    // Y-directed edges: from (ix, iy, iz) to (ix, iy + 1, iz)
-    for ix in 1..(nx - 1) {
-        for iy in 0..(ny - 1) {
-            for iz in 1..(nz - 1) {
-                let g0 = ix * stride_x + iy * stride_y + iz;
-                let s0 = sdf[g0] < 0.0;
-                let sy = sdf[g0 + stride_y] < 0.0;
-                if s0 != sy {
-                    let c0 = cell_to_vert[(ix - 1) * stride_x + iy * stride_y + (iz - 1)];
-                    let c1 = cell_to_vert[(ix - 1) * stride_x + iy * stride_y + iz];
-                    let c2 = cell_to_vert[ix * stride_x + iy * stride_y + iz];
-                    let c3 = cell_to_vert[ix * stride_x + iy * stride_y + (iz - 1)];
-                    emit_quad(&mut triangles, c0, c1, c2, c3, !s0);
-                }
-            }
-        }
-    }
-
-    // Z-directed edges: from (ix, iy, iz) to (ix, iy, iz + 1)
-    for ix in 1..(nx - 1) {
-        for iy in 1..(ny - 1) {
-            for iz in 0..(nz - 1) {
-                let g0 = ix * stride_x + iy * stride_y + iz;
-                let s0 = sdf[g0] < 0.0;
-                let sz = sdf[g0 + stride_z] < 0.0;
-                if s0 != sz {
-                    let c0 = cell_to_vert[(ix - 1) * stride_x + (iy - 1) * stride_y + iz];
-                    let c1 = cell_to_vert[ix * stride_x + (iy - 1) * stride_y + iz];
-                    let c2 = cell_to_vert[ix * stride_x + iy * stride_y + iz];
-                    let c3 = cell_to_vert[(ix - 1) * stride_x + iy * stride_y + iz];
-                    emit_quad(&mut triangles, c0, c1, c2, c3, !s0);
-                }
-            }
-        }
-    }
+            atom
+        })
+        .collect();
 
     // 6. Build spatial grid of chain atoms to compute exact analytical normals and project
     //    smoothed Surface Net vertices directly onto the exact phi(p) = 0 isosurface
     let max_reach = MAX_VDW_RADIUS_A + params.shell_inflate_a + params.smooth_union_k_a + 1.5;
-    let mut atom_grid = SpatialGrid::new(max_reach);
+    let mut atom_grid = SpatialGrid3D::new(max_reach);
     for a_idx in start_atom..end_atom {
         atom_grid.insert(a_idx as u32, complex.atoms[a_idx].pos_3d);
-    }
-
-    // Constrained Elastic Surface Net relaxation (Gibson 1998):
-    // Smooth dual vertices while strictly constraining each vertex to remain inside its voxel cell
-    // bounding box. This prevents high-curvature bulges (single atoms) from collapsing past their neighbors.
-    for _ in 0..params.smooth_passes {
-        let mut accum = vec![Vec3::ZERO; dual_positions.len()];
-        let mut counts = vec![0.0_f32; dual_positions.len()];
-        for &[i0, i1, i2] in &triangles {
-            let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
-            let (p0, p1, p2) = (dual_positions[u0], dual_positions[u1], dual_positions[u2]);
-            accum[u0] += p1 + p2;
-            counts[u0] += 2.0;
-            accum[u1] += p0 + p2;
-            counts[u1] += 2.0;
-            accum[u2] += p0 + p1;
-            counts[u2] += 2.0;
-        }
-        for i in 0..dual_positions.len() {
-            if counts[i] > 0.0 {
-                let avg = accum[i] / counts[i];
-                let cell_min = dual_cell_min[i];
-                let cell_max = cell_min + Vec3::splat(step);
-                dual_positions[i] = dual_positions[i].lerp(avg, 0.45).clamp(cell_min, cell_max);
-            }
-        }
     }
 
     // 7. Project each vertex onto the exact smooth-union zero isosurface and compute analytical normal
@@ -653,14 +478,14 @@ pub fn build_chain_surface_mesh_with_preset(
         let mut phi = 10.0_f32;
         let mut weight_grad_sum = Vec3::ZERO;
 
-        atom_grid.query_radius(p.to_array(), max_reach, |a_u32, pos_a, d2| {
+        atom_grid.query_radius(p, max_reach, |a_u32, pos_a, d2| {
             let a_idx = a_u32 as usize;
             let r_a = complex.atoms[a_idx].vdw_radius_a + params.shell_inflate_a;
             let d = d2.sqrt();
             let d_surf = d - r_a;
             if d_surf < best_d_surf {
                 best_d_surf = d_surf;
-                best_atom = GlobalAtomIdx(a_u32);
+                best_atom = AtomIdx(a_u32);
             }
             phi = smin_poly_3d(phi, d_surf, params.smooth_union_k_a);
             if d > 1e-5 {
@@ -705,14 +530,14 @@ pub fn merge_mesh_vertices_by_distance(mesh: &SurfaceMesh, merge_dist_a: f32) ->
     }
 
     let merge_d2 = merge_dist_a * merge_dist_a;
-    let mut grid = SpatialGrid::new((merge_dist_a * 2.0).max(0.25));
+    let mut grid = SpatialGrid3D::new((merge_dist_a * 2.0).max(0.25));
     let mut welded = SurfaceMesh::default();
     let mut normal_accum: Vec<Vec3> = Vec::new();
     let mut remap = vec![0u32; mesh.vertices.len()];
 
     for (v_idx, &pos) in mesh.vertices.iter().enumerate() {
         let mut best_existing: Option<(u32, f32)> = None;
-        grid.query_radius(pos, merge_dist_a, |cand_idx, _, d2| {
+        grid.query_radius(pos.into(), merge_dist_a, |cand_idx, _, d2| {
             if d2 <= merge_d2
                 && best_existing
                     .map(|(_, best_d2)| d2 < best_d2)
@@ -731,7 +556,7 @@ pub fn merge_mesh_vertices_by_distance(mesh: &SurfaceMesh, merge_dist_a: f32) ->
             welded.normals.push(mesh.normals[v_idx]);
             welded.nearest_atom.push(mesh.nearest_atom[v_idx]);
             normal_accum.push(Vec3::from(mesh.normals[v_idx]));
-            grid.insert(new_idx, pos);
+            grid.insert(new_idx, pos.into());
             remap[v_idx] = new_idx;
         }
     }
@@ -759,7 +584,7 @@ pub fn merge_mesh_vertices_by_distance(mesh: &SurfaceMesh, merge_dist_a: f32) ->
 
 /// Computes world-space per-chain displacement vectors (in Å at full complex explode) by spreading
 /// chain centroids apart with pairwise soft-core repulsion and a weak outward radial anchor.
-pub fn compute_chain_explode_offsets(complex: &ComplexStructure) -> Vec<[f32; 3]> {
+pub fn compute_chain_explode_offsets(complex: &Structure) -> Vec<[f32; 3]> {
     let n = complex.chains.len();
     if n <= 1 {
         return vec![[0.0; 3]; n];

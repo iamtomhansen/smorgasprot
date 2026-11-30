@@ -8,7 +8,7 @@ use crate::state::{InterfaceDisplayMode, MeshShading, RenderBackend, SurfaceCull
 use crate::style::palette;
 use egui::{Color32, Rect};
 use glam::Vec3;
-use smorgasprot_core::SurfaceMesh;
+use smorgasprot_core::isosurface::SurfaceMesh;
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 

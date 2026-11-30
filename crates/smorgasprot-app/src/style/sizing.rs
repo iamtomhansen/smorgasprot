@@ -25,7 +25,7 @@ pub fn node_mobility_t(node: &AtomNode, bfactor_mode: BFactorMode, params: &Lens
 /// Evaluates a normalized `[0, 1]` [`ScalarMetric`] for any complex atom, using its [`AtomNode`] if interfacial.
 pub fn complex_atom_metric_norm(
     metric: ScalarMetric,
-    atom: &smorgasprot_core::AtomRecord,
+    atom: &smorgasprot_core::structure::AtomRecord,
     node: Option<&AtomNode>,
     bfactor_mode: BFactorMode,
     params: &LensParams,
@@ -44,7 +44,7 @@ pub fn complex_atom_metric_norm(
 pub fn complex_atom_scale(
     mode: AtomSizeMode,
     fixed_scale: f32,
-    atom: &smorgasprot_core::AtomRecord,
+    atom: &smorgasprot_core::structure::AtomRecord,
     node: Option<&AtomNode>,
     bfactor_mode: BFactorMode,
     params: &LensParams,

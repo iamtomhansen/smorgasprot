@@ -3,10 +3,8 @@
 
 use crate::dataset::ViewerDataset;
 use crate::files::InputFile;
-use smorgasprot_core::{
-    AnalysisParams, ChainName, ComplexStructure, ingest::load_complex_from_bytes,
-    interface::InterfacePartition,
-};
+use smorgasprot_core::{AnalysisParams, interface::InterfacePartition};
+use smorgasprot_core::structure::{ChainName, Structure, load_structure_from_bytes};
 
 /// Default display names for the two interface groups.
 pub const GROUP_A_NAME: &str = "Group A";
@@ -120,7 +118,7 @@ fn example_file(file_name: &str) -> Option<InputFile> {
 /// A loaded dataset plus the parsed complex it came from (kept for live recomputation).
 pub struct Loaded {
     pub dataset: ViewerDataset,
-    pub complex: ComplexStructure,
+    pub complex: Structure,
 }
 
 /// Loads every file as a bare 3D complex, in order; stops at the first failure.
@@ -133,7 +131,7 @@ pub fn load_files(files: Vec<InputFile>, params: &AnalysisParams) -> Result<Vec<
 /// loads the structure as a bare 3D complex with zero interfaces.
 pub fn load(spec: &DatasetSpec, params: &AnalysisParams) -> Result<Loaded, String> {
     let bytes = spec.file.read()?;
-    let complex = load_complex_from_bytes(&spec.file.name, &bytes)
+    let complex = load_structure_from_bytes(&spec.file.name, &bytes)
         .map_err(|e| format!("Failed to load {}: {e}", spec.file.display_name()))?;
     let partitions = if spec.group_a_chains.is_empty() || spec.group_b_chains.is_empty() {
         Vec::new()

@@ -20,7 +20,8 @@ use crate::style::{LabelPosition, Palette, lenses, palette, sizing};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
 use glam::Vec3;
 use smorgasprot_core::projection2d::morph_sheet_with_strain;
-use smorgasprot_core::{AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory, SurfaceMesh};
+use smorgasprot_core::{AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory};
+use smorgasprot_core::isosurface::SurfaceMesh;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -108,7 +109,7 @@ pub fn project_nodes(ds: &ViewerDataset, rect: Rect, s: &CartographyViewSettings
         .iter()
         .map(|n| {
             let uv = if s.use_relaxed_uv { n.pos_uv } else { n.pos_uv_raw };
-            let local = frame.morph(n.pos_3d, uv, n.side, s.flatten.value, s.book.value);
+            let local = frame.morph(n.pos_3d.to_array(), uv, n.side, s.flatten.value, s.book.value);
             s.camera.project(local, rect)
         })
         .collect()
@@ -411,7 +412,7 @@ fn paint_gpu_scene(
         .iter()
         .map(|n| {
             let uv = if cx.s.use_relaxed_uv { n.pos_uv } else { n.pos_uv_raw };
-            cx.morph_local(n.pos_3d, uv, n.side)
+            cx.morph_local(n.pos_3d.to_array(), uv, n.side)
         })
         .collect();
 

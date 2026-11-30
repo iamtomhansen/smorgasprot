@@ -3,7 +3,8 @@
 use crate::state::{CartoonParams, CartoonQuality};
 use egui::Color32;
 use glam::Vec3;
-use smorgasprot_core::{SecStruct, SurfaceMesh};
+use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::structure::SecStruct;
 
 /// Per-residue input sample along a polypeptide chain's Cα trace.
 #[derive(Clone, Copy)]
@@ -68,13 +69,13 @@ pub fn build_dssp_cartoon_mesh(
             continue;
         }
         let (ep_start, ep_end) = match (kind, quality) {
-            (SecStruct::Helix, CartoonQuality::Schematic) => {
+            (SecStruct::Helix(_), CartoonQuality::Schematic) => {
                 build_helix_cylinder(seg, params, &mut mesh_verts, &mut mesh_norms, &mut mesh_tris, &mut mesh_cols)
             }
             (SecStruct::Sheet, CartoonQuality::Schematic) => {
                 build_sheet_box(seg, params, &mut mesh_verts, &mut mesh_norms, &mut mesh_tris, &mut mesh_cols)
             }
-            (SecStruct::Helix, CartoonQuality::Detailed) => {
+            (SecStruct::Helix(_), CartoonQuality::Detailed) => {
                 build_helix_ribbon(seg, params, &mut mesh_verts, &mut mesh_norms, &mut mesh_tris, &mut mesh_cols)
             }
             (SecStruct::Sheet, CartoonQuality::Detailed) => {

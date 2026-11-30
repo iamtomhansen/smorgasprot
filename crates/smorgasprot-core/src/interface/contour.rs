@@ -24,8 +24,8 @@
 
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane, ResidueTerritory};
-use crate::model::SurfaceMesh;
-use crate::spatial::SpatialGrid;
+use crate::isosurface::SurfaceMesh;
+use crate::geometry::{Grid2, Smoothing, SpatialGrid2D, surface_net_2d};
 use glam::{Vec2, Vec3};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
@@ -61,17 +61,17 @@ crate::param_group! {
 /// Fixed Chaikin corner-cutting passes on each territory outline.
 const CHAIKIN_PASSES: usize = 1;
 
-/// Padding (Å) added around each residue's Marching Squares bounding box beyond `r + smin_blend_a`.
-const MS_BBOX_PAD_A: f32 = 0.45;
-/// Minimum Marching Squares cell size (Å) when resolving thin bridges.
-const MS_MIN_STEP_A: f32 = 0.12;
-/// Maximum Marching Squares cell size (Å) for smooth territory contours.
-const MS_MAX_STEP_A: f32 = 0.25;
-/// Target Marching Squares cell size as a fraction of `bridge_capsule_radius_a`.
-const MS_BRIDGE_STEP_FRACTION: f32 = 0.75;
-/// Minimum and maximum Marching Squares grid resolution (cells per side).
-const MS_MIN_RES: usize = 32;
-const MS_MAX_RES: usize = 96;
+/// Target number of grid samples across the thinnest contour feature (gap, bridge, blend).
+const SAMPLES_PER_FEATURE: f32 = 4.0;
+/// Finest grid step (Å). Cost scales with cells (each one evaluates the clipped SDF), and edge
+/// interpolation already places the contour to sub-cell accuracy.
+const MIN_STEP_A: f32 = 0.12;
+/// Coarsest grid step (Å), used when no feature size is set.
+const MAX_STEP_A: f32 = 0.25;
+/// Upper bound on grid cells per territory, which coarsens the step for large residues.
+const MAX_GRID_CELLS: usize = 128 * 128;
+/// Surface-net relaxation of territory outlines before Chaikin corner cutting.
+const CONTOUR_SMOOTHING: Smoothing = Smoothing { passes: 2, factor: 0.5 };
 /// Hard-core radius (Å) around every atom center that no neighboring territory may engulf.
 const ATOM_CORE_RADIUS_A: f32 = 0.35;
 
@@ -142,10 +142,10 @@ pub fn compute_territory_contours(
         .flat_map(|atoms| atoms.iter().map(|&(_, r, _)| r))
         .fold(params.min_padding_radius_a, f32::max);
     let neighbor_reach = (2.0 * max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0).max(4.0);
-    let mut atom_grid = SpatialGrid::new(neighbor_reach);
+    let mut atom_grid = SpatialGrid2D::new(neighbor_reach);
     for (t_idx, atoms) in terr_atoms.iter().enumerate() {
         for &(p, _, _) in atoms {
-            atom_grid.insert(t_idx as u32, [p.x, p.y, 0.0]);
+            atom_grid.insert(t_idx, p);
         }
     }
     let mut seen_neighbor = vec![usize::MAX; n_terr];
@@ -159,6 +159,37 @@ pub fn compute_territory_contours(
 
         let centroid =
             my_atoms.iter().map(|&(p, _, _)| p).sum::<Vec2>() / (my_atoms.len() as f32);
+        
+        // Size the grid so the thinnest feature spans `SAMPLES_PER_FEATURE` cells, coarsened when
+        // needed to stay within `MAX_GRID_CELLS` (every cell costs a clipped-SDF evaluation).
+        let min_feature = [
+            2.0 * params.min_padding_radius_a,
+            2.0 * params.bridge_capsule_radius_a,
+            params.voronoi_gap_a,
+            params.smin_blend_a,
+        ]
+        .into_iter()
+        .filter(|&v| v > 0.0)
+        .fold(f32::INFINITY, f32::min);
+
+        let atoms_min = my_atoms
+            .iter()
+            .map(|&(p, r, _)| p - Vec2::splat(r))
+            .fold(Vec2::splat(f32::INFINITY), Vec2::min);
+        let atoms_max = my_atoms
+            .iter()
+            .map(|&(p, r, _)| p + Vec2::splat(r))
+            .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+        let span = atoms_max - atoms_min + Vec2::splat(2.0 * params.smin_blend_a);
+        let step = (min_feature / SAMPLES_PER_FEATURE)
+            .clamp(MIN_STEP_A, MAX_STEP_A)
+            .max((span.x * span.y / MAX_GRID_CELLS as f32).sqrt());
+
+        // Pad by the blend radius plus one cell per side so the contour never touches the grid edge.
+        let reach = params.smin_blend_a + 2.0 * step;
+        let min_bb = atoms_min - Vec2::splat(reach);
+        let max_bb = atoms_max + Vec2::splat(reach);
+        let grid = Grid2::covering(min_bb, max_bb, step);
 
         // Query SpatialGrid around each atom of this territory to collect nearby same-side
         // residues (grouped per residue so `smin_poly` is evaluated identically on both sides).
@@ -166,8 +197,7 @@ pub fn compute_territory_contours(
         let mut other_atoms_flat: Vec<(Vec2, f32)> = Vec::new();
         for &(p, r, _) in my_atoms {
             let query_r = r + max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0;
-            atom_grid.query_radius([p.x, p.y, 0.0], query_r, |id, _, _| {
-                let o_idx = id as usize;
+            atom_grid.query_radius(p, query_r, |o_idx, _, _| {
                 if o_idx != t_idx && terr_sides[o_idx] == side && seen_neighbor[o_idx] != t_idx {
                     seen_neighbor[o_idx] = t_idx;
                     other_residues.push(&terr_atoms[o_idx]);
@@ -178,74 +208,36 @@ pub fn compute_territory_contours(
             });
         }
 
-        // Compute a padded 2D bounding box and adaptive grid resolution for Marching Squares.
-        // Cell size scales down with bridge width so thin bridges span multiple grid cells cleanly.
-        let mut min_bb = Vec2::splat(f32::INFINITY);
-        let mut max_bb = Vec2::splat(f32::NEG_INFINITY);
-        for &(p, r, _) in my_atoms {
-            let reach = r + params.smin_blend_a + MS_BBOX_PAD_A;
-            min_bb = min_bb.min(p - Vec2::splat(reach));
-            max_bb = max_bb.max(p + Vec2::splat(reach));
-        }
-        let target_step = if params.bridge_capsule_radius_a > 1e-4 {
-            (params.bridge_capsule_radius_a * MS_BRIDGE_STEP_FRACTION).clamp(MS_MIN_STEP_A, MS_MAX_STEP_A)
-        } else {
-            MS_MAX_STEP_A
-        };
-        let span = (max_bb - min_bb).max_element().max(1.0);
-        let res = ((span / target_step).ceil() as usize + 1).clamp(MS_MIN_RES, MS_MAX_RES);
+        // Evaluate the scalar field (atom smooth-unions + Voronoi clipping) on the grid.
+        let mut sdf = grid.sample(|p| evaluate_clipped_atoms_sdf(p, my_atoms, &other_residues, params));
 
-        let step = (max_bb - min_bb) / ((res - 1) as f32);
-        let mut sdf = vec![0.0_f32; res * res];
-
-        // Evaluate the Marching Squares scalar field (atom smooth-unions + Voronoi clipping) on the 2D grid.
-        for iy in 0..res {
-            for ix in 0..res {
-                let p = Vec2::new(
-                    min_bb.x + (ix as f32) * step.x,
-                    min_bb.y + (iy as f32) * step.y,
-                );
-                sdf[iy * res + ix] = evaluate_clipped_atoms_sdf(p, my_atoms, &other_residues, params);
-            }
-        }
-
-        // Flood-fill the Marching Squares interior (`sdf < 0`) to check contiguity, then route
-        // bridges only between disconnected atom islands and merge them into the SDF grid.
+        // Flood-fill the interior (`sdf < 0`) to check contiguity, then route bridges only between
+        // disconnected atom islands and merge them into the field.
         let bridges = if params.bridge_capsule_radius_a > 1e-4 {
-            route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &sdf, res, min_bb, step, params)
+            route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &grid, &sdf, params)
         } else {
             Vec::new()
         };
         if !bridges.is_empty() {
-            for iy in 0..res {
-                for ix in 0..res {
-                    let p = Vec2::new(
-                        min_bb.x + (ix as f32) * step.x,
-                        min_bb.y + (iy as f32) * step.y,
-                    );
-                    sdf[iy * res + ix] = union_bridges_sdf(sdf[iy * res + ix], p, &bridges, params);
+            for iy in 0..grid.ny {
+                for ix in 0..grid.nx {
+                    let i = grid.index(ix, iy);
+                    sdf[i] = union_bridges_sdf(sdf[i], grid.point(ix, iy), &bridges, params);
                 }
             }
         }
 
-        // Track the deepest negative Marching Squares grid point as the Pole of Inaccessibility for labels.
-        let mut best_poi_uv = centroid;
-        let mut min_sdf_val = f32::INFINITY;
-        for iy in 0..res {
-            for ix in 0..res {
-                let val = sdf[iy * res + ix];
-                if val < min_sdf_val {
-                    min_sdf_val = val;
-                    best_poi_uv = Vec2::new(
-                        min_bb.x + (ix as f32) * step.x,
-                        min_bb.y + (iy as f32) * step.y,
-                    );
-                }
-            }
-        }
+        // The deepest interior sample is the label's pole of inaccessibility.
+        let best_poi_uv = (0..grid.ny)
+            .flat_map(|iy| (0..grid.nx).map(move |ix| (ix, iy)))
+            .min_by(|&(ax, ay), &(bx, by)| sdf[grid.index(ax, ay)].total_cmp(&sdf[grid.index(bx, by)]))
+            .map_or(centroid, |(ix, iy)| grid.point(ix, iy));
 
-        // Extract the closed counter-clockwise zero-contour polygon via Marching Squares.
-        let raw_loop = extract_marching_squares_loop(&sdf, res, min_bb, step);
+        // Bridges make each territory one region, so its outline is the largest loop.
+        let raw_loop = surface_net_2d(&grid, &sdf, CONTOUR_SMOOTHING)
+            .into_iter()
+            .max_by(|a, b| signed_area(a).total_cmp(&signed_area(b)))
+            .unwrap_or_default();
 
         // Apply a corner-cutting pass to smooth out contours.
         let mut boundary = raw_loop;
@@ -429,10 +421,8 @@ fn union_bridges_sdf(mut d: f32, p: Vec2, bridges: &[(Vec2, Vec2)], params: &Con
 fn route_bridges_for_disconnected(
     my_atoms: &[(Vec2, f32, Vec3)],
     other_atoms: &[(Vec2, f32)],
+    grid: &Grid2,
     sdf: &[f32],
-    res: usize,
-    min_bb: Vec2,
-    step: Vec2,
     params: &ContourParams,
 ) -> Vec<(Vec2, Vec2)> {
     let n = my_atoms.len();
@@ -440,24 +430,22 @@ fn route_bridges_for_disconnected(
         return Vec::new();
     }
 
-    // 1. Flood-fill interior grid cells (`sdf < 0`) into connected components.
-    let mut comp = vec![u32::MAX; res * res];
+    // 1. Flood-fill interior grid samples (`sdf < 0`) into 4-connected components.
+    let mut comp = vec![u32::MAX; grid.len()];
     let mut next_comp = 0u32;
     let mut queue = VecDeque::new();
-    for start in 0..(res * res) {
+    for start in 0..grid.len() {
         if sdf[start] >= 0.0 || comp[start] != u32::MAX {
             continue;
         }
         comp[start] = next_comp;
         queue.push_back(start);
         while let Some(idx) = queue.pop_front() {
-            let ix = idx % res;
-            let iy = idx / res;
+            let (ix, iy) = (idx % grid.nx, idx / grid.nx);
             for (dx, dy) in [(-1isize, 0isize), (1, 0), (0, -1), (0, 1)] {
-                let nx = ix as isize + dx;
-                let ny = iy as isize + dy;
-                if nx >= 0 && nx < res as isize && ny >= 0 && ny < res as isize {
-                    let nidx = (ny as usize) * res + (nx as usize);
+                let (jx, jy) = (ix as isize + dx, iy as isize + dy);
+                if jx >= 0 && jx < grid.nx as isize && jy >= 0 && jy < grid.ny as isize {
+                    let nidx = grid.index(jx as usize, jy as usize);
                     if sdf[nidx] < 0.0 && comp[nidx] == u32::MAX {
                         comp[nidx] = next_comp;
                         queue.push_back(nidx);
@@ -468,19 +456,18 @@ fn route_bridges_for_disconnected(
         next_comp += 1;
     }
 
-    // 2. Assign each atom to its grid component (searching 3x3 neighborhood if on boundary).
+    // 2. Assign each atom to its grid component (searching the 3x3 neighborhood if on boundary).
     let mut atom_comp = vec![0usize; n];
     for (i, &(pos, _, _)) in my_atoms.iter().enumerate() {
-        let gx = ((pos.x - min_bb.x) / step.x.max(1e-4)).round().clamp(0.0, (res - 1) as f32) as usize;
-        let gy = ((pos.y - min_bb.y) / step.y.max(1e-4)).round().clamp(0.0, (res - 1) as f32) as usize;
-        let mut found = comp[gy * res + gx];
+        let (gx, gy) = grid.nearest(pos);
+        let mut found = comp[grid.index(gx, gy)];
         if found == u32::MAX {
             'search: for dy in -1isize..=1 {
                 for dx in -1isize..=1 {
-                    let nx = (gx as isize + dx).clamp(0, (res - 1) as isize) as usize;
-                    let ny = (gy as isize + dy).clamp(0, (res - 1) as isize) as usize;
-                    if comp[ny * res + nx] != u32::MAX {
-                        found = comp[ny * res + nx];
+                    let jx = (gx as isize + dx).clamp(0, grid.nx as isize - 1) as usize;
+                    let jy = (gy as isize + dy).clamp(0, grid.ny as isize - 1) as usize;
+                    if comp[grid.index(jx, jy)] != u32::MAX {
+                        found = comp[grid.index(jx, jy)];
                         break 'search;
                     }
                 }
@@ -788,136 +775,10 @@ fn drape_uv_to_3d(
     }
 }
 
-/// Extracts the primary closed counter-clockwise zero-contour polygon from a `res x res`
-/// scalar field using Marching Squares with linear edge interpolation.
-fn extract_marching_squares_loop(sdf: &[f32], res: usize, min_bb: Vec2, step: Vec2) -> Vec<Vec2> {
-    // Directed segments (from_edge_id, to_edge_id, to_pos)
-    // Edge ID encoding (`vert` = res * res keeps the two ranges disjoint):
-    //   Horizontal edge (ix, iy) -> (ix+1, iy):   id = iy * res + ix
-    //   Vertical edge   (ix, iy) -> (ix, iy+1):   id = vert + iy * res + ix
-    let vert = res * res;
-    let mut directed_edges: Vec<(usize, usize, Vec2, Vec2)> = Vec::new();
-
-    let interp = |p0: Vec2, p1: Vec2, v0: f32, v1: f32| -> Vec2 {
-        let denom = v0 - v1;
-        let t = if denom.abs() > 1e-6 {
-            (v0 / denom).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        p0.lerp(p1, t)
-    };
-
-    for iy in 0..(res - 1) {
-        for ix in 0..(res - 1) {
-            let v00 = sdf[iy * res + ix];
-            let v10 = sdf[iy * res + (ix + 1)];
-            let v11 = sdf[(iy + 1) * res + (ix + 1)];
-            let v01 = sdf[(iy + 1) * res + ix];
-
-            // Bitmask: bit 1 = inside (sdf < 0.0)
-            let mut mask = 0u8;
-            if v00 < 0.0 {
-                mask |= 1;
-            }
-            if v10 < 0.0 {
-                mask |= 2;
-            }
-            if v11 < 0.0 {
-                mask |= 4;
-            }
-            if v01 < 0.0 {
-                mask |= 8;
-            }
-            if mask == 0 || mask == 15 {
-                continue;
-            }
-
-            let p00 = Vec2::new(min_bb.x + (ix as f32) * step.x, min_bb.y + (iy as f32) * step.y);
-            let p10 = Vec2::new(p00.x + step.x, p00.y);
-            let p11 = Vec2::new(p00.x + step.x, p00.y + step.y);
-            let p01 = Vec2::new(p00.x, p00.y + step.y);
-
-            // 4 cell edges: Bottom (B), Right (R), Top (T), Left (L)
-            let id_b = iy * res + ix;
-            let id_r = vert + iy * res + (ix + 1);
-            let id_t = (iy + 1) * res + ix;
-            let id_l = vert + iy * res + ix;
-
-            let pt_b = interp(p00, p10, v00, v10);
-            let pt_r = interp(p10, p11, v10, v11);
-            let pt_t = interp(p01, p11, v01, v11);
-            let pt_l = interp(p00, p01, v00, v01);
-
-            // Emit directed segments keeping inside (sdf < 0) on the left (counter-clockwise loop)
-            match mask {
-                1 => directed_edges.push((id_l, id_b, pt_l, pt_b)),
-                2 => directed_edges.push((id_b, id_r, pt_b, pt_r)),
-                3 => directed_edges.push((id_l, id_r, pt_l, pt_r)),
-                4 => directed_edges.push((id_r, id_t, pt_r, pt_t)),
-                5 => {
-                    // Saddle case: connect keeping interior connected
-                    directed_edges.push((id_l, id_t, pt_l, pt_t));
-                    directed_edges.push((id_r, id_b, pt_r, pt_b));
-                }
-                6 => directed_edges.push((id_b, id_t, pt_b, pt_t)),
-                7 => directed_edges.push((id_l, id_t, pt_l, pt_t)),
-                8 => directed_edges.push((id_t, id_l, pt_t, pt_l)),
-                9 => directed_edges.push((id_t, id_b, pt_t, pt_b)),
-                10 => {
-                    directed_edges.push((id_b, id_l, pt_b, pt_l));
-                    directed_edges.push((id_t, id_r, pt_t, pt_r));
-                }
-                11 => directed_edges.push((id_t, id_r, pt_t, pt_r)),
-                12 => directed_edges.push((id_r, id_l, pt_r, pt_l)),
-                13 => directed_edges.push((id_r, id_b, pt_r, pt_b)),
-                14 => directed_edges.push((id_b, id_l, pt_b, pt_l)),
-                _ => {}
-            }
-        }
-    }
-
-    if directed_edges.is_empty() {
-        return Vec::new();
-    }
-
-    // Stitch directed edges into closed loops and return the longest loop
-    let mut used = vec![false; directed_edges.len()];
-    let mut best_loop: Vec<Vec2> = Vec::new();
-
-    for start_idx in 0..directed_edges.len() {
-        if used[start_idx] {
-            continue;
-        }
-        used[start_idx] = true;
-        let mut poly = vec![directed_edges[start_idx].2, directed_edges[start_idx].3];
-        let start_node = directed_edges[start_idx].0;
-        let mut cur_node = directed_edges[start_idx].1;
-
-        while cur_node != start_node {
-            let mut found_next = None;
-            for (idx, &(u, v, _, pt_v)) in directed_edges.iter().enumerate() {
-                if !used[idx] && u == cur_node {
-                    used[idx] = true;
-                    if v != start_node {
-                        poly.push(pt_v);
-                    }
-                    found_next = Some(v);
-                    break;
-                }
-            }
-            match found_next {
-                Some(next_node) => cur_node = next_node,
-                None => break,
-            }
-        }
-
-        if poly.len() > best_loop.len() {
-            best_loop = poly;
-        }
-    }
-
-    best_loop
+/// Signed area of a closed polygon (positive when counter-clockwise).
+fn signed_area(poly: &[Vec2]) -> f32 {
+    let n = poly.len();
+    0.5 * (0..n).map(|i| poly[i].perp_dot(poly[(i + 1) % n])).sum::<f32>()
 }
 
 /// Applies Chaikin's corner-cutting algorithm to smooth a closed polygon `poly`.
