@@ -11,14 +11,22 @@ use std::path::Path;
 const MSAA_CHOICES: &[u16] = &[1, 2, 4, 8];
 const PEEL_LAYER_CHOICES: &[u8] = &[2, 4, 6, 8];
 
+/// What the renderer actually resolved to this session, for display next to the settings.
+pub struct RenderRuntime {
+    /// Graphics API of the `wgpu` adapter; `None` when `wgpu` isn't running.
+    pub gpu_api: Option<&'static str>,
+    /// Whether surfaces draw on the GPU under the current backend setting.
+    pub gpu_surfaces: bool,
+    pub wboit_supported: bool,
+}
+
 /// Renders the Preferences window when `state.panels.preferences` is open.
 pub fn show(
     ctx: &Context,
     state: &mut UiState,
     config: &mut AppConfig,
     startup_rendering: &RenderingSettings,
-    wgpu_available: bool,
-    wboit_supported: bool,
+    runtime: &RenderRuntime,
     config_path: Option<&Path>,
     actions: &mut Vec<Action>,
 ) {
@@ -30,7 +38,7 @@ pub fn show(
         .show(ctx, |ui| {
             config_toolbar(ui, config_path, actions);
             ScrollArea::vertical().id_salt("preferences_scroll").show(ui, |ui| {
-                rendering_section(ui, &mut config.rendering, startup_rendering, wgpu_available, wboit_supported);
+                rendering_section(ui, &mut config.rendering, startup_rendering, runtime);
                 ui.add_space(4.0);
                 ui.label(RichText::new("View & Hot-Reload Defaults").strong());
                 ui.horizontal(|ui| {
@@ -95,26 +103,30 @@ fn rendering_section(
     ui: &mut Ui,
     rendering: &mut RenderingSettings,
     startup: &RenderingSettings,
-    wgpu_available: bool,
-    wboit_supported: bool,
+    runtime: &RenderRuntime,
 ) {
     widgets::section(ui, "Rendering", |ui| {
         ui.horizontal(|ui| {
             ui.label("Backend:");
-            // Keep config editable even if startup used Glow; report when runtime is locked.
             widgets::choice_combo(ui, "pref_render_backend", &mut rendering.backend);
         });
-        if !wgpu_available {
-            ui.small("Runtime locked to Glow (CPU fallback) because wgpu was not initialized at startup.");
-        } else if rendering.backend == RenderBackend::Glow {
-            ui.small("Live CPU fallback active (wgpu surface shader bypassed).");
+        let surfaces = if runtime.gpu_surfaces { "GPU" } else { "CPU" };
+        match runtime.gpu_api {
+            Some(api) => ui.small(format!("Running: wgpu on {api}, {surfaces} surfaces.")),
+            None => ui.small("Running: CPU surfaces (wgpu not initialized at startup)."),
+        };
+        if rendering.backend == RenderBackend::Auto && runtime.gpu_api.is_some() && !runtime.gpu_surfaces {
+            ui.small("Auto keeps surfaces on the CPU for OpenGL/WebGL2 adapters; pick wgpu to force GPU.");
+        }
+        if rendering.backend.needs_restart_from(startup.backend) {
+            restart_notice(ui, rendering.backend);
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label("Transparency:");
             widgets::choice_combo(ui, "pref_transparency", &mut rendering.transparency);
         });
-        if rendering.transparency == TransparencyMode::Wboit && wgpu_available && !wboit_supported {
+        if rendering.transparency == TransparencyMode::Wboit && runtime.gpu_api.is_some() && !runtime.wboit_supported {
             ui.small("Adapter doesn't support WBOIT; using depth peeling automatically.");
         } else if rendering.transparency == TransparencyMode::DepthPeeling {
             ui.horizontal(|ui| {
@@ -143,6 +155,22 @@ fn rendering_section(
             ui.small("Restart required for MSAA sample count changes.");
         }
     });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn restart_notice(ui: &mut Ui, _backend: RenderBackend) {
+    ui.small("Restart required for this backend change.");
+}
+
+/// Web config isn't persisted, so the backend is carried across the reload in the URL.
+#[cfg(target_arch = "wasm32")]
+fn restart_notice(ui: &mut Ui, backend: RenderBackend) {
+    if ui.small_button("Reload to apply").clicked() {
+        let search = format!("?backend={}", backend.url_key());
+        if let Some(window) = eframe::web_sys::window() {
+            let _ = window.location().set_search(&search);
+        }
+    }
 }
 
 fn param_collapsing(

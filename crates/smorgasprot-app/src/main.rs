@@ -5,19 +5,26 @@ fn main() -> std::process::ExitCode {
     native::main()
 }
 
+/// eframe's `wgpu` setup for `backend`: wgpu's default backends unless OpenGL is requested.
+fn wgpu_options(backend: smorgasprot_app::state::RenderBackend) -> egui_wgpu::WgpuConfiguration {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::default();
+    if backend == smorgasprot_app::state::RenderBackend::WgpuGl {
+        setup.instance_descriptor.backends = wgpu::Backends::GL;
+    }
+    egui_wgpu::WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use eframe::wasm_bindgen::JsCast as _;
+    use smorgasprot_app::state::RenderBackend;
 
     // Routes `log` output (including wgpu's backend/adapter selection) to the browser console.
     let _ = eframe::WebLogger::init(log::LevelFilter::Info);
 
-    let web_options = eframe::WebOptions::default();
     wasm_bindgen_futures::spawn_local(async {
-        let document = eframe::web_sys::window()
-            .expect("no window")
-            .document()
-            .expect("no document");
+        let window = eframe::web_sys::window().expect("no window");
+        let document = window.document().expect("no document");
         let canvas = document
             .get_element_by_id("smorgasprot_canvas")
             .expect("missing #smorgasprot_canvas")
@@ -25,7 +32,20 @@ fn main() {
             .expect("#smorgasprot_canvas is not a HtmlCanvasElement");
         let status = document.get_element_by_id("status");
 
-        let loaded_cfg = smorgasprot_app::config::AppConfig::load(None);
+        let mut loaded_cfg = smorgasprot_app::config::AppConfig::load(None);
+        let query = window.location().search().unwrap_or_default();
+        let backend = query
+            .trim_start_matches('?')
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("backend="))
+            .and_then(RenderBackend::from_url_key);
+        if let Some(backend) = backend {
+            loaded_cfg.config.rendering.backend = backend;
+        }
+        let web_options = eframe::WebOptions {
+            wgpu_options: wgpu_options(loaded_cfg.config.rendering.backend),
+            ..Default::default()
+        };
         let start_result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -261,9 +281,10 @@ Options:
     /// Opens the egui desktop window.
     fn run_gui(datasets: Vec<ViewerDataset>, loaded_cfg: StartupConfig) -> Result<(), String> {
         println!("\nLaunching SmörgåsProt desktop application (egui)...");
-        let renderer = match loaded_cfg.config.rendering.backend {
-            RenderBackend::Auto | RenderBackend::Wgpu => eframe::Renderer::Wgpu,
-            RenderBackend::Glow => eframe::Renderer::Glow,
+        let backend = loaded_cfg.config.rendering.backend;
+        let renderer = match backend {
+            RenderBackend::Auto | RenderBackend::Wgpu | RenderBackend::WgpuGl => eframe::Renderer::Wgpu,
+            RenderBackend::Cpu => eframe::Renderer::Glow,
         };
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
@@ -273,6 +294,7 @@ Options:
             // Custom scene meshes are not feathered by egui, so MSAA smooths their edges.
             multisampling: loaded_cfg.config.rendering.multisampling,
             renderer,
+            wgpu_options: super::wgpu_options(backend),
             ..Default::default()
         };
         eframe::run_native(

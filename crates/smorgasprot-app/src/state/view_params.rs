@@ -10,23 +10,65 @@ use smorgasprot_core::params::ParamGroup;
 /// Preferred rendering backend.
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum RenderBackend {
-    /// Use `wgpu` at startup and GPU surface rendering when available; fall back to CPU/Glow otherwise.
+    /// `wgpu` with GPU surfaces, except on an OpenGL/WebGL2 adapter, where surfaces use the CPU path.
     #[default]
     Auto,
-    /// Prefer `wgpu` at startup and GPU surface rendering (falls back only if `wgpu` fails to init).
+    /// `wgpu` on its default adapter, GPU surfaces forced.
     Wgpu,
-    /// Use `Glow` at startup or force the CPU `DrawList` surface fallback while `wgpu` is active.
-    Glow,
+    /// `wgpu` restricted to OpenGL (WebGL2 on web), GPU surfaces forced.
+    WgpuGl,
+    /// CPU `DrawList` surfaces; native builds start eframe's Glow renderer.
+    #[serde(alias = "Glow")]
+    Cpu,
+}
+
+impl RenderBackend {
+    /// Whether switching from `startup` to `self` needs a restart (a reload on web).
+    pub fn needs_restart_from(self, startup: Self) -> bool {
+        let gl_only = |b| b == Self::WgpuGl;
+        let glow = |b| cfg!(not(target_arch = "wasm32")) && b == Self::Cpu;
+        gl_only(self) != gl_only(startup) || glow(self) != glow(startup)
+    }
+
+    /// Value of the web build's `?backend=` startup parameter (web config is not persisted).
+    pub fn url_key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Wgpu => "wgpu",
+            Self::WgpuGl => "webgl2",
+            Self::Cpu => "cpu",
+        }
+    }
+
+    pub fn from_url_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|b| b.url_key() == key)
+    }
 }
 
 impl Choice for RenderBackend {
-    const ALL: &'static [Self] = &[Self::Auto, Self::Wgpu, Self::Glow];
+    // macOS builds of wgpu carry no OpenGL backend.
+    #[cfg(not(target_vendor = "apple"))]
+    const ALL: &'static [Self] = &[Self::Auto, Self::Wgpu, Self::WgpuGl, Self::Cpu];
+    #[cfg(target_vendor = "apple")]
+    const ALL: &'static [Self] = &[Self::Auto, Self::Wgpu, Self::Cpu];
 
+    #[cfg(target_arch = "wasm32")]
     fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto (wgpu if available)",
-            Self::Wgpu => "wgpu (GPU surfaces)",
-            Self::Glow => "Glow (CPU fallback)",
+            Self::Auto => "Auto",
+            Self::Wgpu => "wgpu (WebGPU, else WebGL2)",
+            Self::WgpuGl => "wgpu on WebGL2",
+            Self::Cpu => "CPU surfaces",
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Wgpu => "wgpu",
+            Self::WgpuGl => "wgpu on OpenGL",
+            Self::Cpu => "Glow (CPU surfaces)",
         }
     }
 }
@@ -59,7 +101,7 @@ impl Choice for TransparencyMode {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct RenderingSettings {
-    /// Graphics backend preference (`Auto`, `Wgpu`, or `Glow`).
+    /// Graphics backend preference.
     pub backend: RenderBackend,
     /// Viewport MSAA sample count applied at window startup (`1`, `2`, `4`, `8`).
     pub multisampling: u16,

@@ -130,7 +130,8 @@ overlapping translucent layers in draw order rather than true back-to-front orde
 attempt used Weighted Blended OIT instead; reverted; see the module's header comment for why it
 can't guarantee opacity). The result is composited as one textured quad under the `DrawList`
 layer; `complex_scene` falls back to the CPU triangle path for surfaces when no wgpu backend is
-available. The two don't yet depth-test against each other (the GPU quad is always painted
+available, when the backend preference is CPU, or under Auto on an OpenGL/WebGL2 adapter
+(`GpuSurfaceRenderer::enabled_for`; GPU surfaces currently render blank on WebGL2). The two don't yet depth-test against each other (the GPU quad is always painted
 first), and moving every Complex-tab primitive onto that same GPU target is tracked as future
 work (`docs/roadmap.md`, Phase 4.1 item 9).
 
@@ -164,4 +165,4 @@ All persisted structs use `#[serde(default)]`, so older files keep loading as fi
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
 - **HTML export**: `--export-html [out.html]` or File → Export. `ViewerDataset`'s JSON field names are a frozen contract with `template.html`.
 - **Live server**: `--serve` hosts the HTML report and recomputes on chain reassignment (`POST /api/recompute`).
-- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Planned: browser file picker, PDB API fetch.
+- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup. Planned: browser file picker, PDB API fetch.

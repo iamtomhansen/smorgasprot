@@ -9,7 +9,7 @@ use crate::jobs::{JobOutput, JobQueue};
 use crate::loader;
 use crate::panels;
 use crate::render::GpuSurfaceRenderer;
-use crate::state::{RenderBackend, RenderingSettings, SurfaceCulling, UiState};
+use crate::state::{RenderingSettings, SurfaceCulling, UiState};
 use crate::status::StatusMessage;
 use crate::viewport;
 use egui::{CentralPanel, Context, SidePanel, TopBottomPanel};
@@ -408,10 +408,8 @@ impl eframe::App for SmorgasprotApp {
                     .width_range(SIDE_PANEL_RANGE)
                     .show(ctx, |ui| panels::inspector(ui, ds, &mut self.state));
             }
-            let active_gpu = match self.config.rendering.backend {
-                RenderBackend::Auto | RenderBackend::Wgpu => self.gpu_surfaces.as_mut(),
-                RenderBackend::Glow => None,
-            };
+            let backend = self.config.rendering.backend;
+            let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
             CentralPanel::default().show(ctx, |ui| {
                 self.last_viewport_rect = Some(ui.max_rect());
                 viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
@@ -424,14 +422,18 @@ impl eframe::App for SmorgasprotApp {
         }
 
         if self.state.panels.preferences {
-            let wboit_supported = self.gpu_surfaces.as_ref().is_some_and(GpuSurfaceRenderer::wboit_supported);
+            let gpu = self.gpu_surfaces.as_ref();
+            let runtime = panels::preferences::RenderRuntime {
+                gpu_api: gpu.map(GpuSurfaceRenderer::api_name),
+                gpu_surfaces: gpu.is_some_and(|g| g.enabled_for(self.config.rendering.backend)),
+                wboit_supported: gpu.is_some_and(GpuSurfaceRenderer::wboit_supported),
+            };
             panels::preferences::show(
                 ctx,
                 &mut self.state,
                 &mut self.config,
                 &self.startup_rendering,
-                self.gpu_surfaces.is_some(),
-                wboit_supported,
+                &runtime,
                 self.config_watcher.path(),
                 &mut actions,
             );

@@ -4,7 +4,7 @@
 //! across all primitive types using [`TransparencyMode`] (`Wboit`, `DepthPeeling`, or `CentroidSorted`).
 
 use crate::camera::CameraState;
-use crate::state::{InterfaceDisplayMode, MeshShading, SurfaceCulling, TransparencyMode};
+use crate::state::{InterfaceDisplayMode, MeshShading, RenderBackend, SurfaceCulling, TransparencyMode};
 use crate::style::palette;
 use egui::{Color32, Rect};
 use glam::Vec3;
@@ -900,6 +900,29 @@ impl GpuSurfaceRenderer {
     /// True when the adapter supports WBOIT (blendable `Rgba16Float` and independent per-target blend).
     pub fn wboit_supported(&self) -> bool {
         self.wboit_pipelines.is_some()
+    }
+
+    /// Whether the viewport draws surfaces with this renderer (else the CPU `DrawList` path).
+    pub fn enabled_for(&self, backend: RenderBackend) -> bool {
+        match backend {
+            // GPU surfaces currently render blank on WebGL2, so Auto avoids them on any GL adapter.
+            RenderBackend::Auto => self.render_state.adapter.get_info().backend != wgpu::Backend::Gl,
+            RenderBackend::Wgpu | RenderBackend::WgpuGl => true,
+            RenderBackend::Cpu => false,
+        }
+    }
+
+    /// Graphics API the adapter runs on, for display.
+    pub fn api_name(&self) -> &'static str {
+        match self.render_state.adapter.get_info().backend {
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Gl if cfg!(target_arch = "wasm32") => "WebGL2",
+            wgpu::Backend::Gl => "OpenGL",
+            wgpu::Backend::BrowserWebGpu => "WebGPU",
+            wgpu::Backend::Empty => "none",
+        }
     }
 
     /// (Re)creates the offscreen base color + opaque depth target if `size` changed.
