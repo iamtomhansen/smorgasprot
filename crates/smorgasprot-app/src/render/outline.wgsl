@@ -7,9 +7,9 @@ struct OutlineData {
 };
 
 @group(0) @binding(0) var outline_id_tex: texture_2d<f32>;
-@group(0) @binding(1) var outline_depth_tex: texture_depth_2d;
+@group(0) @binding(1) var outline_depth_tex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> outline: OutlineData;
-@group(0) @binding(3) var opaque_depth_tex: texture_depth_2d;
+@group(0) @binding(3) var opaque_depth_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -45,8 +45,8 @@ fn fs_outline(in: VsOut) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.pos.xy);
     let dims = vec2<i32>(textureDimensions(outline_id_tex));
     let id_c = i32(round(textureLoad(outline_id_tex, px, 0).r * 255.0));
-    let z_c = textureLoad(outline_depth_tex, px, 0);
-    let op_z = textureLoad(opaque_depth_tex, px, 0);
+    let z_c = textureLoad(outline_depth_tex, px, 0).r;
+    let op_z = textureLoad(opaque_depth_tex, px, 0).r;
 
     let max_w = clamp(outline.widths[0].y, 0.0, 48.0);
     let r = i32(ceil(max_w + 0.5));
@@ -72,7 +72,7 @@ fn fs_outline(in: VsOut) -> @location(0) vec4<f32> {
             if id_n <= 0 || id_n == id_c {
                 continue;
             }
-            let z_n = textureLoad(outline_depth_tex, n_px, 0);
+            let z_n = textureLoad(outline_depth_tex, n_px, 0).r;
             if id_c > 0 && z_n >= z_c {
                 continue;
             }

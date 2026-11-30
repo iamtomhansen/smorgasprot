@@ -4,7 +4,7 @@
 use crate::action::Action;
 use crate::config::{AppConfig, ConfigPollEvent, ConfigWatcher, StartupConfig};
 use crate::dataset::ViewerDataset;
-use crate::files::{self, FileKind};
+use crate::files::{self, FileKind, InputFile};
 use crate::jobs::{JobOutput, JobQueue};
 use crate::loader;
 use crate::panels;
@@ -79,16 +79,16 @@ impl SmorgasprotApp {
         self.config = cfg;
     }
 
-    /// Spawns a background load of `paths`, discarding the current workspace on success.
-    fn start_load(&mut self, ctx: &Context, paths: Vec<String>) {
-        let label = match paths.as_slice() {
-            [one] => format!("Loading {one}…"),
+    /// Spawns a background load of `files`, discarding the current workspace on success.
+    fn start_load(&mut self, ctx: &Context, files: Vec<InputFile>) {
+        let label = match files.as_slice() {
+            [one] => format!("Loading {}…", one.name),
             many => format!("Loading {} structures…", many.len()),
         };
         let analysis = self.config.analysis.clone();
         self.jobs.spawn(ctx, label, move || {
-            let started = std::time::Instant::now();
-            let loaded = loader::load_paths(&paths, &analysis)?;
+            let started = web_time::Instant::now();
+            let loaded = loader::load_files(files, &analysis)?;
             let datasets = loaded.into_iter().map(|l| l.dataset).collect();
             Ok(JobOutput::Opened { datasets, elapsed: started.elapsed() })
         });
@@ -112,19 +112,16 @@ impl SmorgasprotApp {
             Action::SelectDataset(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
             Action::OpenFileDialog => {
-                let paths: Vec<String> = files::dialogs::pick_structures()
-                    .into_iter()
-                    .filter_map(|f| f.path)
-                    .collect();
-                if !paths.is_empty() {
-                    self.start_load(ctx, paths);
+                let picked = files::dialogs::pick_structures();
+                if !picked.is_empty() {
+                    self.start_load(ctx, picked);
                 }
             }
             Action::LoadExample(spec) => {
                 let label = format!("Loading {}…", spec.id);
                 let analysis = self.config.analysis.clone();
                 self.jobs.spawn(ctx, label, move || {
-                    let started = std::time::Instant::now();
+                    let started = web_time::Instant::now();
                     let loaded = loader::load(&spec, &analysis)?;
                     Ok(JobOutput::Opened {
                         datasets: vec![loaded.dataset],
@@ -353,25 +350,16 @@ impl eframe::App for SmorgasprotApp {
         }
 
         // Dropped structure files start a load the same way the Open dialog does.
-        let dropped = files::take_dropped(ctx);
-        if !dropped.is_empty() {
-            let mut paths = Vec::new();
-            let mut unsupported = false;
-            for file in dropped {
-                match (file.kind(), file.path) {
-                    (FileKind::Structure, Some(path)) => paths.push(path),
-                    _ => unsupported = true,
-                }
-            }
-            if !paths.is_empty() {
-                self.start_load(ctx, paths);
-            } else if unsupported {
-                self.status = Some(StatusMessage::warning(
-                    "Only PDB/mmCIF structure files can be opened here (session files aren't supported yet).",
-                    now,
-                    &self.state.view_params.status,
-                ));
-            }
+        let (structures, others): (Vec<_>, Vec<_>) =
+            files::take_dropped(ctx).into_iter().partition(|f| f.kind() == FileKind::Structure);
+        if !structures.is_empty() {
+            self.start_load(ctx, structures);
+        } else if !others.is_empty() {
+            self.status = Some(StatusMessage::warning(
+                "Only PDB/mmCIF structure files can be opened here (session files aren't supported yet).",
+                now,
+                &self.state.view_params.status,
+            ));
         }
 
         if self.jobs.is_busy() {

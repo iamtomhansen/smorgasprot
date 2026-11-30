@@ -9,6 +9,9 @@ fn main() -> std::process::ExitCode {
 fn main() {
     use eframe::wasm_bindgen::JsCast as _;
 
+    // Routes `log` output (including wgpu's backend/adapter selection) to the browser console.
+    let _ = eframe::WebLogger::init(log::LevelFilter::Info);
+
     let web_options = eframe::WebOptions::default();
     wasm_bindgen_futures::spawn_local(async {
         let document = eframe::web_sys::window()
@@ -20,6 +23,7 @@ fn main() {
             .expect("missing #smorgasprot_canvas")
             .dyn_into::<eframe::web_sys::HtmlCanvasElement>()
             .expect("#smorgasprot_canvas is not a HtmlCanvasElement");
+        let status = document.get_element_by_id("status");
 
         let loaded_cfg = smorgasprot_app::config::AppConfig::load(None);
         let start_result = eframe::WebRunner::new()
@@ -29,8 +33,15 @@ fn main() {
                 Box::new(|cc| Ok(Box::new(smorgasprot_app::SmorgasprotApp::new(cc, Vec::new(), loaded_cfg)))),
             )
             .await;
-        if let Err(err) = start_result {
-            panic!("Failed to start eframe WebRunner: {err:?}");
+        // A failed start leaves a blank canvas, so the reason goes on the page as well as the console.
+        match (start_result, status) {
+            (Ok(()), Some(status)) => status.remove(),
+            (Err(err), Some(status)) => {
+                log::error!("Failed to start eframe WebRunner: {err:?}");
+                status.set_text_content(Some(&format!("Failed to start: {err:?}")));
+            }
+            (Err(err), None) => log::error!("Failed to start eframe WebRunner: {err:?}"),
+            (Ok(()), None) => {}
         }
     });
 }

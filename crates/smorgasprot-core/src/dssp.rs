@@ -22,11 +22,10 @@
 //! ## TODO
 //! - Fine-grained `SecStruct` variants like (α, 3₁₀, π) helices, β-hairpins, and PPII helices.
 
+use crate::ingest::StructureFormat;
 use crate::model::{ComplexStructure, ResidueRecord, SecStruct};
 use crate::spatial::dihedral_deg;
 use glam::Vec3;
-use std::fs;
-use std::path::Path;
 
 /// Controls whether secondary structure is read from PDB/mmCIF header records or computed from
 /// 3D coordinates.
@@ -54,23 +53,23 @@ struct BackboneFrame {
 }
 
 /// Assigns [`SecStruct`] (`Helix`, `Sheet`, `Loop`) to all polypeptide residues in `complex`
-/// according to `mode`.
+/// according to `mode`; `source` is the structure file's decoded text, read by the `FromFile*` modes.
 pub fn assign_secondary_structure(
     complex: &mut ComplexStructure,
-    source_path: Option<&Path>,
+    source: Option<(&str, StructureFormat)>,
     mode: SecStructMode,
 ) {
     let frames = compute_backbone_frames(complex);
 
     match mode {
         SecStructMode::FromFile => {
-            if let Some(path) = source_path {
-                try_parse_file_secondary_structure(path, complex);
+            if let Some((text, format)) = source {
+                try_parse_file_secondary_structure(text, format, complex);
             }
         }
         SecStructMode::FromFileOrComputeDssp => {
-            if let Some(path) = source_path
-                && try_parse_file_secondary_structure(path, complex)
+            if let Some((text, format)) = source
+                && try_parse_file_secondary_structure(text, format, complex)
             {
                 return;
             }
@@ -171,26 +170,16 @@ fn compute_backbone_frames(
 /// Parse secondary structure spans from mmCIF (`_struct_conf`, `_struct_sheet_range`)
 /// or PDB (`HELIX`, `SHEET`) files.
 /// Returns `true` if at least one secondary structure span was found.
-fn try_parse_file_secondary_structure(path: &Path, complex: &mut ComplexStructure) -> bool {
-    let Ok(content) = fs::read_to_string(path) else {
-        return false;
-    };
-
+fn try_parse_file_secondary_structure(content: &str, format: StructureFormat, complex: &mut ComplexStructure) -> bool {
     // Reset all `ComplexStructure` residues to Loop before applying spans from file.
     for res in &mut complex.residues {
         res.sec_struct = SecStruct::Loop;
     }
 
     let mut spans: Vec<(String, i32, i32, SecStruct)> = Vec::new();
-    let is_cif = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("cif"));
-
-    if is_cif {
-        parse_mmcif_sec_struct_spans(&content, &mut spans);
-    } else {
-        parse_pdb_sec_struct_spans(&content, &mut spans);
+    match format {
+        StructureFormat::Mmcif => parse_mmcif_sec_struct_spans(content, &mut spans),
+        StructureFormat::Pdb => parse_pdb_sec_struct_spans(content, &mut spans),
     }
 
     if spans.is_empty() {

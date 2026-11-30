@@ -27,8 +27,8 @@ struct MeshStyle {
 };
 @group(1) @binding(0) var<uniform> style: MeshStyle;
 
-@group(2) @binding(0) var prev_peel_depth: texture_depth_2d;
-@group(2) @binding(1) var opaque_depth: texture_depth_2d;
+@group(2) @binding(0) var prev_peel_depth: texture_2d<f32>;
+@group(2) @binding(1) var opaque_depth: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -161,8 +161,8 @@ fn fs_wboit(in: VsOut) -> WboitOut {
 fn fs_peel(in: VsOut) -> @location(0) vec4<f32> {
     let frag = eval_surface(in);
     let px = vec2<i32>(in.clip_position.xy);
-    let prev_z = textureLoad(prev_peel_depth, px, 0);
-    let op_z = textureLoad(opaque_depth, px, 0);
+    let prev_z = textureLoad(prev_peel_depth, px, 0).r;
+    let op_z = textureLoad(opaque_depth, px, 0).r;
     let z = in.clip_position.z;
     let eps = camera.depth_info.w;
     if z <= prev_z + eps || z >= op_z || frag.a <= 0.004 {

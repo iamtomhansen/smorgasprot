@@ -23,6 +23,9 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const WBOIT_ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const WBOIT_REVEAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// Depth textures read by shaders bind as unfilterable float (`texture_2d<f32>`), since naga's
+/// GLSL backend (WebGL2) can't `textureLoad` a `texture_depth_2d`.
+const DEPTH_READ_SAMPLE_TYPE: wgpu::TextureSampleType = wgpu::TextureSampleType::Float { filterable: false };
 /// Alpha at or above which a primitive is treated as opaque (depth-writing).
 const OPAQUE_ALPHA_THRESHOLD: f32 = 0.999;
 
@@ -523,8 +526,8 @@ impl GpuSurfaceRenderer {
         let peel_depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gpu_surface_peel_depth_bgl"),
             entries: &[
-                texture_bgl_entry(0, wgpu::TextureSampleType::Depth),
-                texture_bgl_entry(1, wgpu::TextureSampleType::Depth),
+                texture_bgl_entry(0, DEPTH_READ_SAMPLE_TYPE),
+                texture_bgl_entry(1, DEPTH_READ_SAMPLE_TYPE),
             ],
         });
         let wboit_composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -633,9 +636,11 @@ impl GpuSurfaceRenderer {
             make_mesh_pipeline(&mesh_peel_layout, c, true, "fs_peel", &color_target_replace, "gpu_surface_peel")
         });
 
+        // WBOIT's accum/reveal targets blend differently, which WebGL2 can't do (no independent blend).
         let wboit_features = render_state.adapter.get_texture_format_features(WBOIT_ACCUM_FORMAT);
         let wboit_supported = wboit_features.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
-            && wboit_features.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
+            && wboit_features.flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
+            && render_state.adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::INDEPENDENT_BLEND);
         let wboit_targets = wboit_color_targets();
         let wboit_pipelines = wboit_supported.then(|| {
             std::array::from_fn(|c| {
@@ -758,7 +763,7 @@ impl GpuSurfaceRenderer {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: DEPTH_READ_SAMPLE_TYPE,
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -778,7 +783,7 @@ impl GpuSurfaceRenderer {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
+                        sample_type: DEPTH_READ_SAMPLE_TYPE,
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
@@ -892,7 +897,7 @@ impl GpuSurfaceRenderer {
         }
     }
 
-    /// True when the active GPU adapter supports `Rgba16Float` blending required by WBOIT.
+    /// True when the adapter supports WBOIT (blendable `Rgba16Float` and independent per-target blend).
     pub fn wboit_supported(&self) -> bool {
         self.wboit_pipelines.is_some()
     }

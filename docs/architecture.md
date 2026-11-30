@@ -12,7 +12,7 @@ smorgasprot/
     ├── smorgasprot-core/src/
     │   ├── model.rs              Index newtypes, ComplexStructure, ChainRecord, ResidueRecord, AtomRecord, SurfaceMesh, Bond/BondKind
     │   ├── params.rs             AnalysisParams + param_group! macro (every tunable, with docs and ranges)
-    │   ├── ingest.rs             PDB/mmCIF from a file path → ComplexStructure (bytes/gzip ingestion is future work, needed once wasm drag-and-drop lands)
+    │   ├── ingest.rs             PDB/mmCIF bytes (optionally gzipped) → ComplexStructure; decompresses and decodes once, shared by pdbtbx and dssp's file records
     │   ├── amino_acids.rs        Residue/element classification, vdW radii
     │   ├── dssp.rs               Secondary structure (file records, else DSSP)
     │   ├── bonds.rs              Covalent bond detection (geometric + explicit SSBOND records)
@@ -37,7 +37,7 @@ smorgasprot/
         ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot — frozen JSON contract)
         ├── render_policy.rs      Display defaults for a freshly loaded dataset (tessellation preset, face culling), as a pure function of atom count
         ├── loader.rs             Load pipeline (parse → partition → map → meshes), built-in examples
-        ├── jobs.rs               Background jobs (threads natively, inline on wasm)
+        ├── jobs.rs               Background jobs (threads natively; on wasm, inline one frame after queueing)
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
         ├── persistence.rs        config.rs (preferences), session.rs (session files) — drafted, not yet wired into lib.rs
         ├── action.rs             Action: app-level commands queued by panels
@@ -62,7 +62,7 @@ draft/commit pair.
 
 ```mermaid
 flowchart LR
-    path["file path"] --> parse["ingest::load_complex"]
+    path["InputFile (path or bytes)"] --> parse["ingest::load_complex_from_bytes"]
     part["InterfacePartition (Group A / B chains)"]
     parse --> map["flatten::build_interface_map"]
     part --> map
@@ -164,4 +164,4 @@ All persisted structs use `#[serde(default)]`, so older files keep loading as fi
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
 - **HTML export**: `--export-html [out.html]` or File → Export. `ViewerDataset`'s JSON field names are a frozen contract with `template.html`.
 - **Live server**: `--serve` hosts the HTML report and recomputes on chain reassignment (`POST /api/recompute`).
-- **WASM** (planned): same `SmorgasprotApp`; jobs run inline, files arrive by drag-and-drop or the browser picker.
+- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Planned: browser file picker, PDB API fetch.

@@ -22,3 +22,9 @@ smorgasprot-core = { path = "crates/smorgasprot-core" }
 
 [profile.dev.package.smorgasprot-core]
 opt-level = 2
+
+# Browser build for GitHub Pages; analysis runs single-threaded there, so favor speed over size.
+[profile.web-release]
+inherits = "release"
+lto = true
+codegen-units = 1

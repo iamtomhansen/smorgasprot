@@ -115,7 +115,7 @@ fn rendering_section(
             widgets::choice_combo(ui, "pref_transparency", &mut rendering.transparency);
         });
         if rendering.transparency == TransparencyMode::Wboit && wgpu_available && !wboit_supported {
-            ui.small("Adapter lacks Rgba16Float blending; using depth peeling automatically.");
+            ui.small("Adapter doesn't support WBOIT; using depth peeling automatically.");
         } else if rendering.transparency == TransparencyMode::DepthPeeling {
             ui.horizontal(|ui| {
                 ui.label("Depth peel layers:");

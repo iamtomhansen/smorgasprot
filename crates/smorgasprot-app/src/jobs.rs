@@ -1,5 +1,6 @@
 //! Background work for expensive loads (parsing, interface mapping, surface meshing).
-//! Native builds run each job on a thread; wasm has no threads, so jobs run inline.
+//! Native builds run each job on a thread; wasm has no threads, so a job runs on the UI thread
+//! one frame after it's queued, letting its label paint before the work blocks.
 
 use crate::dataset::ViewerDataset;
 use std::time::Duration;
@@ -18,7 +19,9 @@ struct Job {
     #[cfg(not(target_arch = "wasm32"))]
     rx: std::sync::mpsc::Receiver<JobResult>,
     #[cfg(target_arch = "wasm32")]
-    result: Option<JobResult>,
+    work: Option<Box<dyn FnOnce() -> JobResult>>,
+    #[cfg(target_arch = "wasm32")]
+    polled: bool,
 }
 
 /// Jobs in flight; poll once per frame.
@@ -45,7 +48,7 @@ impl JobQueue {
         #[cfg(target_arch = "wasm32")]
         {
             ctx.request_repaint();
-            self.jobs.push(Job { label, result: Some(work()) });
+            self.jobs.push(Job { label, work: Some(Box::new(work)), polled: false });
         }
     }
 
@@ -84,8 +87,12 @@ impl Job {
         }
     }
 
+    /// Skips the first poll: `poll` runs before panels draw, so the job's label shows for one frame first.
     #[cfg(target_arch = "wasm32")]
     fn try_take(&mut self) -> Option<JobResult> {
-        self.result.take()
+        if !std::mem::replace(&mut self.polled, true) {
+            return None;
+        }
+        self.work.take().map(|work| work())
     }
 }

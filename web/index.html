@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SmörgåsProt</title>
+    <style>
+        html, body {
+            margin: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #222;
+            color: #ddd;
+            font-family: system-ui, sans-serif;
+        }
+        /* eframe sizes the canvas to its CSS box, so it must fill the page. */
+        #smorgasprot_canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            outline: none;
+        }
+        #status {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="smorgasprot_canvas"></canvas>
+    <div id="status">Loading SmörgåsProt…</div>
+    <noscript>SmörgåsProt requires JavaScript and WebAssembly.</noscript>
+    <script type="module">
+        import init from "./smorgasprot-app.js";
+
+        const status = document.getElementById("status");
+        try {
+            // The binary's `main` runs as the wasm start function; it clears `#status` once eframe starts.
+            await init();
+        } catch (err) {
+            status.textContent = `Failed to start: ${err}`;
+            console.error(err);
+        }
+    </script>
+</body>
+</html>

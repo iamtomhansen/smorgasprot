@@ -8,8 +8,8 @@ struct Camera {
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 
-@group(1) @binding(0) var prev_peel_depth: texture_depth_2d;
-@group(1) @binding(1) var opaque_depth: texture_depth_2d;
+@group(1) @binding(0) var prev_peel_depth: texture_2d<f32>;
+@group(1) @binding(1) var opaque_depth: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_position: vec4<f32>,
@@ -180,8 +180,8 @@ fn fs_wboit(in: VsOut) -> WboitOut {
 fn fs_peel(in: VsOut) -> FragOut {
     let res = eval_disc(in);
     let px = vec2<i32>(in.clip_position.xy);
-    let prev_z = textureLoad(prev_peel_depth, px, 0);
-    let op_z = textureLoad(opaque_depth, px, 0);
+    let prev_z = textureLoad(prev_peel_depth, px, 0).r;
+    let op_z = textureLoad(opaque_depth, px, 0).r;
     let z = res.depth;
     let eps = camera.depth_info.w;
     if z <= prev_z + eps || z >= op_z || res.color.a <= 0.004 {

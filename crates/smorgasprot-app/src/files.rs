@@ -1,10 +1,9 @@
 //! File input/output: native dialogs (via `rfd`), drag-and-drop, and file-type detection.
 //! Dropped files carry a path natively and raw bytes on the web; [`InputFile`] hides the difference.
 
+use smorgasprot_core::ingest::StructureFormat;
 use std::sync::Arc;
 
-/// Extensions offered by the Open Structure dialog.
-const STRUCTURE_EXTENSIONS: &[&str] = &["pdb", "ent", "cif", "mmcif", "gz"];
 /// Session file suffix; kept in sync with `persistence::session::FILE_SUFFIX` (not
 /// depended on directly since session persistence isn't wired up yet).
 const FILE_SUFFIX: &str = ".smorgasprot.json";
@@ -17,18 +16,8 @@ pub enum FileKind {
     Unknown,
 }
 
-/// True if `lower` (an already-lowercased file name) looks like a PDB/mmCIF structure,
-/// optionally gzipped (e.g. `foo.cif`, `foo.pdb.gz`).
-fn is_structure_file_name(lower: &str) -> bool {
-    let stripped = lower.strip_suffix(".gz").unwrap_or(lower);
-    STRUCTURE_EXTENSIONS
-        .iter()
-        .filter(|ext| **ext != "gz")
-        .any(|ext| stripped.ends_with(&format!(".{ext}")))
-}
-
 /// A file chosen by the user, by path (native) or by content (web drops).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InputFile {
     pub name: String,
     pub path: Option<String>,
@@ -42,11 +31,20 @@ impl InputFile {
         Self { name, path: Some(path), bytes: None }
     }
 
+    pub fn from_bytes(name: impl Into<String>, bytes: Arc<[u8]>) -> Self {
+        Self { name: name.into(), path: None, bytes: Some(bytes) }
+    }
+
+    /// The path when there is one, else the file name; for messages and dataset ids.
+    pub fn display_name(&self) -> &str {
+        self.path.as_deref().unwrap_or(&self.name)
+    }
+
     pub fn kind(&self) -> FileKind {
         let lower = self.name.to_ascii_lowercase();
         if lower.ends_with(FILE_SUFFIX) || lower.ends_with(".json") {
             FileKind::Session
-        } else if is_structure_file_name(&lower) {
+        } else if StructureFormat::from_file_name(&lower).is_some() {
             FileKind::Structure
         } else {
             FileKind::Unknown
@@ -89,8 +87,11 @@ pub fn is_hovering_files(ctx: &egui::Context) -> bool {
 /// Native file dialogs; they block the UI thread while open, which is acceptable for modal pickers.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs {
-    use super::{FILE_SUFFIX, InputFile, STRUCTURE_EXTENSIONS};
+    use super::{FILE_SUFFIX, InputFile};
     use std::path::PathBuf;
+
+    /// Extensions offered by the Open Structure dialog (`gz` because filters match only the last one).
+    const STRUCTURE_EXTENSIONS: &[&str] = &["pdb", "pdb1", "ent", "cif", "mmcif", "gz"];
 
     pub fn pick_structures() -> Vec<InputFile> {
         rfd::FileDialog::new()
