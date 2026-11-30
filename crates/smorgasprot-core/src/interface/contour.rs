@@ -12,9 +12,15 @@
 //! views were less useful at best, misleading at worst. The buried surface area is an intuitive
 //! choice.
 //! 
-//! To make nice shapes, various smooth-union and smoothing techniques are used. The circle radii
-//! are scaled by the buried surface area, and then a concave union is drawn, ensuring that
-//! residues are contiguous. The corners are then smoothed with Chaikin's corner-cutting algorithm.
+//! A union is applied to same-residue contours, which is then smoothed. A "bridge" is added to
+//! make the whole residue contiguous ([`route_bridges_for_disconnected`]).
+//! 
+//! ## TODO
+//! - This style of contour could be called "blobby Voronoi" or similar, but others could be made
+//!   available.
+//! - Presets could be added for e.g. "shrinkwrap" and "True ΔSASA" contour styles, which would be
+//!   useful for publication figures.
+//! - Support SVG export of contours for vector graphics and publication figures.
 
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane, ResidueTerritory};
