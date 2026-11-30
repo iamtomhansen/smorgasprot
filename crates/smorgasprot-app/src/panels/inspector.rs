@@ -8,7 +8,9 @@ use crate::state::{
 };
 use crate::style::{ChromePalette, ContactPalette, InterfaceSidePalette, Palette, lenses};
 use egui::{CollapsingHeader, Color32, ComboBox, RichText, Ui};
-use smorgasprot_core::{AtomInteraction, AtomNode, EdgeKind, InterfaceSide, ResidueTerritory};
+use smorgasprot_core::{
+    AtomInteraction, AtomNode, EdgeKind, InterfaceSide, ResidueTerritory, territory_area_fit,
+};
 
 /// Contacts listed before collapsing the rest into "+N more".
 
@@ -633,6 +635,16 @@ fn diagnostics(ui: &mut Ui, ds: &ViewerDataset, sides: &InterfaceSidePalette) {
     ui.separator();
     ui.label(format!("Edge RMSE (Raw → Relaxed): {:.2} → {:.2} Å", s.edge_rmse_before_a, s.edge_rmse_after_a));
     ui.label(format!("2D Overlaps (Raw → Relaxed): {} → {}", s.overlaps_before, s.overlaps_after));
+    // Measured live: contours are recomputed when draw settings change, independent of `stats`.
+    if let Some(fit) = territory_area_fit(&iface.map.territories) {
+        let worst = &iface.map.territories[fit.worst_territory];
+        ui.label(format!(
+            "Territory Area (Drawn / Target): {:.1}% overall, worst {:.0}% ({})",
+            100.0 * fit.total_ratio,
+            100.0 * fit.worst_ratio,
+            worst.label_top
+        ));
+    }
     ui.colored_label(sides.void, format!("Sub-Solvent Void Volume: {:.1} Å³", iface.analysis_void_volume_a3));
     let cav = &iface.draw_geometry.cavities;
     ui.colored_label(

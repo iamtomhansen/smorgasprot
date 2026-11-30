@@ -104,7 +104,7 @@ distance range the other classifiers would otherwise flag as a severe steric cla
 2. **Coupled 2D Spring + Repulsion Solver:**
    Unroll initial tangent projections $\mathbf{x}_i^{(0)} = (u_i^{(0)}, v_i^{(0)})$ via 160 iterations of damped relaxation combining:
    * Intra-group first-shell metric springs ($d_{ij}^{3\text{D}} \le 4.5\text{ \AA}$),
-   * Same-group hard-core circle repulsion,
+   * Same-group hard-core circle repulsion (optionally widened to the atoms' territory radii, Dorling-style),
    * Residue territory cohesion,
    * Cross-interface contact registration springs (aligning interacting Group A $\leftrightarrow$ Group B pairs in $(u, v)$ space), and
    * Gentle anchor regularization to $\mathbf{x}_i^{(0)}$.

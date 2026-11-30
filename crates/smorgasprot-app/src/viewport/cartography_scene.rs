@@ -314,7 +314,7 @@ fn paint_gpu_scene(
         let mut cols: [Vec<Color32>; 2] = [Vec::new(), Vec::new()];
         let mut alphas: [f32; 2] = [0.0, 0.0];
 
-        for_each_territory(cx, selection, |terr, border_pts, mesh_pts, fill, border, side_idx| {
+        for_each_territory(cx, selection, |terr, border_loops, mesh_pts, fill, border, side_idx| {
             let slot = if terr.side == InterfaceSide::SideA { 0 } else { 1 };
             if let Some((color, alpha)) = fill {
                 alphas[slot] = alpha;
@@ -342,21 +342,23 @@ fn paint_gpu_scene(
             }
             if let Some((color, alpha, width_pt)) = border {
                 let off = cam_step * (4.0 + side_idx as f32);
-                let n = border_pts.len();
-                for i in 0..n {
-                    line_draws.push(GpuLineDraw {
-                        a: border_pts[i] + off,
-                        b: border_pts[(i + 1) % n] + off,
-                        prev: (n >= 3).then(|| border_pts[(i + n - 1) % n] + off),
-                        next: (n >= 3).then(|| border_pts[(i + 2) % n] + off),
-                        color,
-                        alpha,
-                        width_pt,
-                        dash: None,
-                        border_pt: 0.0,
-                        border_color: Color32::TRANSPARENT,
-                        border_alpha: 1.0,
-                    });
+                for border_pts in border_loops {
+                    let n = border_pts.len();
+                    for i in 0..n {
+                        line_draws.push(GpuLineDraw {
+                            a: border_pts[i] + off,
+                            b: border_pts[(i + 1) % n] + off,
+                            prev: (n >= 3).then(|| border_pts[(i + n - 1) % n] + off),
+                            next: (n >= 3).then(|| border_pts[(i + 2) % n] + off),
+                            color,
+                            alpha,
+                            width_pt,
+                            dash: None,
+                            border_pt: 0.0,
+                            border_color: Color32::TRANSPARENT,
+                            border_alpha: 1.0,
+                        });
+                    }
                 }
             }
         });
@@ -713,7 +715,7 @@ fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) -> Op
     }
     if cx.s.territories.visible {
         let terr_fill_alpha = cx.s.territories.presentation.alphas.fill;
-        for_each_territory(cx, selection, |terr, border_pts, mesh_pts, fill, border, _| {
+        for_each_territory(cx, selection, |terr, border_loops, mesh_pts, fill, border, _| {
             if let Some((color, alpha)) = fill {
                 let eff_alpha = alpha * terr_fill_alpha;
                 if eff_alpha > MIN_DRAW_ALPHA {
@@ -735,12 +737,14 @@ fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) -> Op
                 }
             }
             if let Some((color, alpha, width)) = border {
-                let projected: Vec<(Pos2, f32)> = border_pts.iter().map(|&p| cx.camera.project(p, cx.rect)).collect();
                 let stroke = Stroke::new(width, palette::with_alpha(color, alpha));
-                let n = projected.len();
-                for i in 0..n {
-                    let (a, b) = (projected[i], projected[(i + 1) % n]);
-                    list.segment(a.0, b.0, 0.5 * (a.1 + b.1), stroke);
+                for border_pts in border_loops {
+                    let projected: Vec<(Pos2, f32)> = border_pts.iter().map(|&p| cx.camera.project(p, cx.rect)).collect();
+                    let n = projected.len();
+                    for i in 0..n {
+                        let (a, b) = (projected[i], projected[(i + 1) % n]);
+                        list.segment(a.0, b.0, 0.5 * (a.1 + b.1), stroke);
+                    }
                 }
             }
         });
@@ -815,7 +819,7 @@ fn for_each_backbone_chain(cx: &Ctx, mut emit: impl FnMut(&[Vec3], Color32, f32,
 fn for_each_territory(
     cx: &Ctx,
     selection: &Selection,
-    mut emit: impl FnMut(&ResidueTerritory, &[Vec3], &[Vec3], Option<(Color32, f32)>, Option<(Color32, f32, f32)>, usize),
+    mut emit: impl FnMut(&ResidueTerritory, &[Vec<Vec3>], &[Vec3], Option<(Color32, f32)>, Option<(Color32, f32, f32)>, usize),
 ) {
     let color_lens = cx.s.territories.fill.lens;
     let stroke_lens = cx.s.territories.stroke_width.lens;
@@ -827,16 +831,21 @@ fn for_each_territory(
         if alpha <= MIN_DRAW_ALPHA {
             continue;
         }
-        for terr in cx.iface.map.territories.iter().filter(|t| t.side == side && !t.contour_uv.is_empty()) {
+        for terr in cx.iface.map.territories.iter().filter(|t| t.side == side && !t.contours.is_empty()) {
             // Contours exist only for relaxed (u, v), so they ignore the raw-UV toggle.
-            let border_pts: Vec<Vec3> = terr
-                .contour_uv
+            let border_loops: Vec<Vec<Vec3>> = terr
+                .contours
                 .iter()
-                .enumerate()
-                .map(|(i, &uv)| {
-                    let p_atom = Vec3::from(terr.contour_3d[i]);
-                    let p_sheet = terr.contour_3d_sheet.get(i).map_or(p_atom, |&p| Vec3::from(p));
-                    cx.morph_local(p_atom.lerp(p_sheet, blend).to_array(), uv, side)
+                .map(|ring| {
+                    ring.uv
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &uv)| {
+                            let p_atom = Vec3::from(ring.atoms_3d[i]);
+                            let p_sheet = ring.sheet_3d.get(i).map_or(p_atom, |&p| Vec3::from(p));
+                            cx.morph_local(p_atom.lerp(p_sheet, blend).to_array(), uv, side)
+                        })
+                        .collect()
                 })
                 .collect();
 
@@ -853,7 +862,7 @@ fn for_each_territory(
                     })
                     .collect()
             } else {
-                border_pts.clone()
+                border_loops.concat()
             };
 
             let selected = selection.selected_residue == Some(terr.global_residue);
@@ -887,7 +896,7 @@ fn for_each_territory(
                 base_color
             };
             let border = (width > 0.0).then(|| (palette::edge_color(border_base), alpha * TERRITORY_BORDER_ALPHA_SCALE, width));
-            emit(terr, &border_pts, &mesh_pts, fill, border, side_idx);
+            emit(terr, &border_loops, &mesh_pts, fill, border, side_idx);
         }
     }
 }
@@ -1070,7 +1079,7 @@ fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
             if alpha <= MIN_DRAW_ALPHA {
                 continue;
             }
-            for terr in cx.iface.map.territories.iter().filter(|t| t.side == side && !t.contour_uv.is_empty()) {
+            for terr in cx.iface.map.territories.iter().filter(|t| t.side == side && !t.contours.is_empty()) {
                 if let Some(label_text) = lenses::format_territory_label(
                     terr,
                     &cx.iface.map.nodes,
@@ -1085,13 +1094,14 @@ fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
                         LabelPosition::Center => (center_pos, Align2::CENTER_CENTER),
                         LabelPosition::Top => {
                             let min_y = terr
-                                .contour_uv
+                                .contours
                                 .iter()
-                                .enumerate()
-                                .map(|(i, &uv)| {
-                                    let pa = Vec3::from(terr.contour_3d[i]);
-                                    let ps = terr.contour_3d_sheet.get(i).map_or(pa, |&p| Vec3::from(p));
-                                    cx.morph(pa.lerp(ps, blend).to_array(), uv, side).0.y
+                                .flat_map(|ring| {
+                                    ring.uv.iter().zip(&ring.atoms_3d).enumerate().map(|(i, (&uv, &pa))| {
+                                        let pa = Vec3::from(pa);
+                                        let ps = ring.sheet_3d.get(i).map_or(pa, |&p| Vec3::from(p));
+                                        cx.morph(pa.lerp(ps, blend).to_array(), uv, side).0.y
+                                    })
                                 })
                                 .fold(center_pos.y, f32::min);
                             (Pos2::new(center_pos.x, min_y - ATOM_LABEL_OFFSET_PX), Align2::CENTER_BOTTOM)

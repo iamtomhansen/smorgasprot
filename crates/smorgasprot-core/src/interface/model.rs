@@ -87,6 +87,17 @@ pub struct InterfaceGeometry {
     pub cavities: super::cavities::CavityAnalysis,
 }
 
+/// One closed outline loop of a [`ResidueTerritory`], with vertices 1:1 across its three spaces.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ContourLoop {
+    /// Vertices `(u, v)` on `ProjectionPlane` (at `flatten_t = 1.0`).
+    pub uv: Vec<[f32; 2]>,
+    /// Vertices draped through the residue's atomic centers (blend = 0.0).
+    pub atoms_3d: Vec<[f32; 3]>,
+    /// Vertices draped onto the curved `uv_mesh` interface sheet (blend = 1.0).
+    pub sheet_3d: Vec<[f32; 3]>,
+}
+
 /// The bounded 2D/3D territory on the interface map corresponding to a single residue.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ResidueTerritory {
@@ -108,14 +119,14 @@ pub struct ResidueTerritory {
     pub buried_sasa_a2: f32,
     /// Total buried SASA (Å²) of polar atoms in this residue with no H-bonds or salt bridges.
     pub unsatisfied_polar_buried_sasa_a2: f32,
-    /// 2D contour boundary polygon vertices `(u, v)` on `ProjectionPlane` (at `flatten_t = 1.0`).
-    pub contour_uv: Vec<[f32; 2]>,
-    /// 3D boundary polygon vertices draped through the residue's atomic centers (blend = 0.0).
-    pub contour_3d: Vec<[f32; 3]>,
-    /// 3D boundary polygon vertices draped onto the curved `uv_mesh` interface sheet (blend = 1.0).
-    #[serde(default)]
-    pub contour_3d_sheet: Vec<[f32; 3]>,
-    /// Filled territory mesh 2D `(u, v)` vertices (boundary `0..contour_uv.len()` + interior Steiner points).
+    /// Outline loops: one counter-clockwise loop per separate piece, plus clockwise loops for holes.
+    pub contours: Vec<ContourLoop>,
+    /// Area (Å²) enclosed by `contours` before display-only connectors are added.
+    pub contour_area_a2: f32,
+    /// Area (Å²) the territory should cover: its atoms' padding discs at the current SASA scale.
+    pub target_area_a2: f32,
+    /// Filled territory mesh 2D `(u, v)` vertices (every `contours` vertex in order, then interior
+    /// Steiner points).
     #[serde(default)]
     pub contour_mesh_uv: Vec<[f32; 2]>,
     /// Filled territory mesh 3D vertices draped through atomic centers (1:1 with `contour_mesh_uv`).

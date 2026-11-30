@@ -34,6 +34,9 @@ pub fn build_dssp_cartoon_mesh(
         return (SurfaceMesh::default(), Vec::new());
     }
 
+    // TODO: Add `min_helix_len` / `min_strand_len` (app-level `param_group!`) and draw shorter
+    // runs as Loop. DSSP legitimately emits 3-residue 3₁₀ helices, 2-residue ladders and isolated
+    // bridges (mapped to Sheet); filter here so `ResidueRecord::sec_struct` stays faithful DSSP.
     // Partition into contiguous SecStruct runs.
     let mut runs: Vec<(SecStruct, usize, usize)> = Vec::new();
     let mut start = 0;

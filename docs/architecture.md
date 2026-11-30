@@ -25,7 +25,7 @@ smorgasprot/
     │   │   ├── definition.rs     InterfaceSide, InterfaceCriterion, InterfacePartition
     │   │   ├── model.rs          InterfaceMap, ProjectionPlane, ResidueTerritory, AtomNode, InterfaceEdge, InterfaceGeometry
     │   │   ├── flatten.rs        Projection plane (SVD), 2D relaxation → build_interface_map
-    │   │   ├── contour.rs        Residue territory contours (SDF, Voronoi, Chaikin)
+    │   │   ├── contour.rs        Residue territory contours (area-fitted power diagram, 2D surface nets)
     │   │   └── geometry.rs       SDF sheet, contact envelope, sub-solvent voids + volume
     │   ├── surface.rs            Per-chain molecular surface (surface nets on a smooth-union SDF)
     │   └── rotamers.rs, minimize.rs  Phase 5 stubs

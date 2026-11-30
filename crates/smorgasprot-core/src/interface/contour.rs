@@ -12,8 +12,11 @@
 //! views were less useful at best, misleading at worst. The buried surface area is an intuitive
 //! choice.
 //! 
-//! A union is applied to same-residue contours, which is then smoothed. A "bridge" is added to
-//! make the whole residue contiguous ([`route_bridges_for_disconnected`]).
+//! Each side's atoms partition the map as a power diagram (`geometry::fit_power_radii`) whose radii
+//! are fitted so every atom's region has its target area, so no atom can swallow a neighbor. A
+//! residue's territory is the smooth union of its atoms' regions and may be several separate
+//! pieces; its area is measured before optional display-only connectors join them
+//! ([`route_bridges_for_disconnected`]).
 //! 
 //! ## TODO
 //! - This style of contour could be called "blobby Voronoi" or similar, but others could be made
@@ -23,9 +26,14 @@
 //! - Support SVG export of contours for vector graphics and publication figures.
 
 use super::definition::InterfaceSide;
-use super::model::{AtomNode, ProjectionPlane, ResidueTerritory};
+use super::model::{AtomNode, ContourLoop, ProjectionPlane, ResidueTerritory};
 use crate::isosurface::SurfaceMesh;
-use crate::geometry::{Grid2, Smoothing, SpatialGrid2D, surface_net_2d};
+use std::f32::consts::PI;
+
+use crate::geometry::{
+    Grid2, Smoothing, SpatialGrid2D, clip_half_plane, fit_power_radii, signed_area, simplify_closed,
+    surface_net_2d,
+};
 use glam::{Vec2, Vec3};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
@@ -45,9 +53,12 @@ crate::param_group! {
         /// Smooth-minimum blend radius joining atom discs (Å).
         #[desc = "Smooth-minimum blend radius for atom discs (0 = sharp corners, 1 = blobby contours)"]
         smin_blend_a: f32 = 0.5, 0.0..=3.0, "Smoothing radius", "Å";
-        /// Radius of capsules bridging bonded atoms (Å).
-        #[desc = "Adds bridges of this width to keep multi-atom surface patches contiguous."]
-        bridge_capsule_radius_a: f32 = 0.1, 0.0..=1.0, "Territory bridge width", "Å";
+        /// Join a territory's separate pieces with display-only connectors.
+        #[desc = "Draws connectors between a territory's separate pieces. Display only: connectors never count toward the territory's area."]
+        connectors: bool = true, "Connect territory pieces";
+        /// Half-width of the connectors (Å); narrower connectors render with artifacts.
+        #[desc = "Half-width of the connectors joining a territory's separate pieces."]
+        bridge_capsule_radius_a: f32 = 0.1, 0.1..=1.0, "Territory connector width", "Å";
         /// Inter-territory Voronoi gap (Å).
         #[desc = "Distance to enforce between neighbouring territories."]
         voronoi_gap_a: f32 = 0.1, 0.0..=1.0, "Inter-territory gap", "Å";
@@ -70,10 +81,15 @@ const MIN_STEP_A: f32 = 0.12;
 const MAX_STEP_A: f32 = 0.25;
 /// Upper bound on grid cells per territory, which coarsens the step for large residues.
 const MAX_GRID_CELLS: usize = 128 * 128;
+/// Largest deviation (Å) allowed when simplifying finished outlines; far below what is visible,
+/// while cutting the vertex count that triangulation cost grows with.
+const OUTLINE_TOLERANCE_A: f32 = 0.02;
 /// Surface-net relaxation of territory outlines before Chaikin corner cutting.
 const CONTOUR_SMOOTHING: Smoothing = Smoothing { passes: 2, factor: 0.5 };
-/// Hard-core radius (Å) around every atom center that no neighboring territory may engulf.
-const ATOM_CORE_RADIUS_A: f32 = 0.35;
+/// Largest relative error between an atom's region and its target area before fitting stops.
+const AREA_FIT_TOLERANCE: f32 = 1e-3;
+/// Newton iteration cap for fitting each side's power-diagram radii.
+const AREA_FIT_MAX_ITERATIONS: usize = 50;
 
 /// An atom's 2D territory disc radius from its buried surface area and `sasa_area_scale`.
 /// sasa_area_scale of 0 = shrinkwrap, 1 = draw true ΔSASA.
@@ -95,9 +111,8 @@ fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
 }
 
 /// Prepares geometry for 2D and 3D contours on the interface map. Contours are concave, smooth,
-/// and non-overlapping. Computes 2D contours (`contour_uv`), 3D surface-draped relief contours
-/// (`contour_3d`), and pole-of-inaccessibility label centers (`label_center_uv`,
-/// `label_center_3d`) for all residue territories in an `InterfaceMap`.
+/// and non-overlapping. Computes each territory's outline loops (`contours`, in 2D and draped in
+/// 3D), fill mesh, drawn and target areas, and pole-of-inaccessibility label centers.
 pub fn compute_territory_contours(
     territories: &mut [ResidueTerritory],
     nodes: &[AtomNode],
@@ -119,7 +134,7 @@ pub fn compute_territory_contours(
     // independently computes its own contours.
     let terr_sides: Vec<_> = territories.iter().map(|t| t.side).collect();
     // Map of territory_idx -> Vec<(uv, padding_radius, 3D delta from flat plane)>
-    let terr_atoms: Vec<Vec<(Vec2, f32, Vec3)>> = (0..n_terr)
+    let mut terr_atoms: Vec<Vec<(Vec2, f32, Vec3)>> = (0..n_terr)
         .map(|t_idx| {
             territories[t_idx]
                 .member_atoms
@@ -134,6 +149,25 @@ pub fn compute_territory_contours(
                 .collect()
         })
         .collect();
+
+    // Each atom's target area is its padding disc. Fit every side's power-diagram radii so each
+    // atom's region reaches that area exactly, replacing the target radius with the fitted one.
+    let target_areas: Vec<f32> = terr_atoms
+        .iter()
+        .map(|atoms| atoms.iter().map(|&(_, r, _)| PI * r * r).sum())
+        .collect();
+    for side in [InterfaceSide::SideA, InterfaceSide::SideB] {
+        let members: Vec<(usize, usize)> = (0..n_terr)
+            .filter(|&t| terr_sides[t] == side)
+            .flat_map(|t| (0..terr_atoms[t].len()).map(move |k| (t, k)))
+            .collect();
+        let centers: Vec<Vec2> = members.iter().map(|&(t, k)| terr_atoms[t][k].0).collect();
+        let targets: Vec<f32> = members.iter().map(|&(t, k)| PI * terr_atoms[t][k].1.powi(2)).collect();
+        let fit = fit_power_radii(&centers, &targets, AREA_FIT_TOLERANCE, AREA_FIT_MAX_ITERATIONS);
+        for (&(t, k), &rho) in members.iter().zip(&fit.radii) {
+            terr_atoms[t][k].1 = rho;
+        }
+    }
 
     // Index every atom in a SpatialGrid scaled by the largest possible atom padding radius so
     // each territory finds same-side neighbors in O(1).
@@ -160,8 +194,6 @@ pub fn compute_territory_contours(
         let centroid =
             my_atoms.iter().map(|&(p, _, _)| p).sum::<Vec2>() / (my_atoms.len() as f32);
         
-        // Size the grid so the thinnest feature spans `SAMPLES_PER_FEATURE` cells, coarsened when
-        // needed to stay within `MAX_GRID_CELLS` (every cell costs a clipped-SDF evaluation).
         let min_feature = [
             2.0 * params.min_padding_radius_a,
             2.0 * params.bridge_capsule_radius_a,
@@ -172,35 +204,14 @@ pub fn compute_territory_contours(
         .filter(|&v| v > 0.0)
         .fold(f32::INFINITY, f32::min);
 
-        let atoms_min = my_atoms
-            .iter()
-            .map(|&(p, r, _)| p - Vec2::splat(r))
-            .fold(Vec2::splat(f32::INFINITY), Vec2::min);
-        let atoms_max = my_atoms
-            .iter()
-            .map(|&(p, r, _)| p + Vec2::splat(r))
-            .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
-        let span = atoms_max - atoms_min + Vec2::splat(2.0 * params.smin_blend_a);
-        let step = (min_feature / SAMPLES_PER_FEATURE)
-            .clamp(MIN_STEP_A, MAX_STEP_A)
-            .max((span.x * span.y / MAX_GRID_CELLS as f32).sqrt());
-
-        // Pad by the blend radius plus one cell per side so the contour never touches the grid edge.
-        let reach = params.smin_blend_a + 2.0 * step;
-        let min_bb = atoms_min - Vec2::splat(reach);
-        let max_bb = atoms_max + Vec2::splat(reach);
-        let grid = Grid2::covering(min_bb, max_bb, step);
-
-        // Query SpatialGrid around each atom of this territory to collect nearby same-side
-        // residues (grouped per residue so `smin_poly` is evaluated identically on both sides).
-        let mut other_residues: Vec<&[(Vec2, f32, Vec3)]> = Vec::new();
+        // Query SpatialGrid around each atom of this territory to collect nearby same-side atoms
+        // of other residues.
         let mut other_atoms_flat: Vec<(Vec2, f32)> = Vec::new();
         for &(p, r, _) in my_atoms {
             let query_r = r + max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0;
             atom_grid.query_radius(p, query_r, |o_idx, _, _| {
                 if o_idx != t_idx && terr_sides[o_idx] == side && seen_neighbor[o_idx] != t_idx {
                     seen_neighbor[o_idx] = t_idx;
-                    other_residues.push(&terr_atoms[o_idx]);
                     for &(op, orad, _) in &terr_atoms[o_idx] {
                         other_atoms_flat.push((op, orad));
                     }
@@ -208,24 +219,36 @@ pub fn compute_territory_contours(
             });
         }
 
-        // Evaluate the scalar field (atom smooth-unions + Voronoi clipping) on the grid.
-        let mut sdf = grid.sample(|p| evaluate_clipped_atoms_sdf(p, my_atoms, &other_residues, params));
+        // Each atom's power cell; the territory is their smooth union.
+        let cells: Vec<AtomCell> = my_atoms
+            .iter()
+            .map(|&(c, rho, _)| AtomCell::new(c, rho, &other_atoms_flat, params.voronoi_gap_a))
+            .filter(|cell| cell.bounds.is_some())
+            .collect();
 
-        // Flood-fill the interior (`sdf < 0`) to check contiguity, then route bridges only between
-        // disconnected atom islands and merge them into the field.
-        let bridges = if params.bridge_capsule_radius_a > 1e-4 {
-            route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &grid, &sdf, params)
-        } else {
-            Vec::new()
+        // Size the grid to the cells' actual extent (a fitted disc can be mostly claimed by
+        // neighbors), so the thinnest feature spans `SAMPLES_PER_FEATURE` cells, coarsened when
+        // needed to stay within `MAX_GRID_CELLS` (every cell costs a territory-SDF evaluation).
+        let Some((cells_min, cells_max)) = cells
+            .iter()
+            .filter_map(|cell| cell.bounds)
+            .reduce(|(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
+        else {
+            continue;
         };
-        if !bridges.is_empty() {
-            for iy in 0..grid.ny {
-                for ix in 0..grid.nx {
-                    let i = grid.index(ix, iy);
-                    sdf[i] = union_bridges_sdf(sdf[i], grid.point(ix, iy), &bridges, params);
-                }
-            }
-        }
+        let span = cells_max - cells_min + Vec2::splat(2.0 * params.smin_blend_a);
+        let step = (min_feature / SAMPLES_PER_FEATURE)
+            .clamp(MIN_STEP_A, MAX_STEP_A)
+            .max((span.x * span.y / MAX_GRID_CELLS as f32).sqrt());
+
+        // Pad by the blend radius plus one cell per side so the contour never touches the grid edge.
+        let reach = params.smin_blend_a + 2.0 * step;
+        let min_bb = cells_min - Vec2::splat(reach);
+        let max_bb = cells_max + Vec2::splat(reach);
+        let grid = Grid2::covering(min_bb, max_bb, step);
+
+        // Evaluate the scalar field.
+        let sdf = grid.sample(|p| territory_sdf(p, &cells, params.smin_blend_a));
 
         // The deepest interior sample is the label's pole of inaccessibility.
         let best_poi_uv = (0..grid.ny)
@@ -233,21 +256,38 @@ pub fn compute_territory_contours(
             .min_by(|&(ax, ay), &(bx, by)| sdf[grid.index(ax, ay)].total_cmp(&sdf[grid.index(bx, by)]))
             .map_or(centroid, |(ix, iy)| grid.point(ix, iy));
 
-        // Bridges make each territory one region, so its outline is the largest loop.
-        let raw_loop = surface_net_2d(&grid, &sdf, CONTOUR_SMOOTHING)
-            .into_iter()
-            .max_by(|a, b| signed_area(a).total_cmp(&signed_area(b)))
-            .unwrap_or_default();
+        // Outline every piece (outer loops CCW, holes CW) and measure the territory's area.
+        let outline = |field: &[f32]| -> Vec<Vec<Vec2>> {
+            surface_net_2d(&grid, field, CONTOUR_SMOOTHING)
+                .into_iter()
+                .map(|mut ring| {
+                    for _ in 0..CHAIKIN_PASSES {
+                        ring = chaikin_smooth(&ring);
+                    }
+                    simplify_closed(&ring, OUTLINE_TOLERANCE_A)
+                })
+                .collect()
+        };
+        let mut loops = outline(&sdf);
+        let contour_area_a2: f32 = loops.iter().map(|ring| signed_area(ring)).sum();
 
-        // Apply a corner-cutting pass to smooth out contours.
-        let mut boundary = raw_loop;
-        for _ in 0..CHAIKIN_PASSES {
-            boundary = chaikin_smooth(&boundary);
+        // Optional connectors join separate pieces for display only, after the area is measured.
+        let connectors = if params.connectors && loops.len() > 1 {
+            route_bridges_for_disconnected(my_atoms, &other_atoms_flat, &grid, &sdf, params)
+        } else {
+            Vec::new()
+        };
+        if !connectors.is_empty() {
+            let joined: Vec<f32> = (0..grid.len())
+                .map(|i| union_bridges_sdf(sdf[i], grid.point(i % grid.nx, i / grid.nx), &connectors, params))
+                .collect();
+            loops = outline(&joined);
         }
 
-        // Build interior Steiner mesh vertices (boundary 0..B + interior grid points strictly inside).
-        let mut mesh_uv = boundary.clone();
-        if params.interior_mesh_step_a > 0.05 && boundary.len() >= 3 {
+        // Fill mesh vertices: every outline vertex in loop order, then interior Steiner points.
+        let n_boundary: usize = loops.iter().map(Vec::len).sum();
+        let mut mesh_uv: Vec<Vec2> = loops.concat();
+        if params.interior_mesh_step_a > 0.05 && n_boundary >= 3 {
             let h = params.interior_mesh_step_a;
             let margin = -0.25 * h;
             let mut y = min_bb.y + 0.5 * h;
@@ -255,9 +295,9 @@ pub fn compute_territory_contours(
                 let mut x = min_bb.x + 0.5 * h;
                 while x < max_bb.x {
                     let pt = Vec2::new(x, y);
-                    let base_val = evaluate_clipped_atoms_sdf(pt, my_atoms, &other_residues, params);
-                    let full_val = union_bridges_sdf(base_val, pt, &bridges, params);
-                    if full_val < margin && point_in_polygon(pt, &boundary) {
+                    let base_val = territory_sdf(pt, &cells, params.smin_blend_a);
+                    let full_val = union_bridges_sdf(base_val, pt, &connectors, params);
+                    if full_val < margin && point_in_loops(pt, &loops) {
                         mesh_uv.push(pt);
                     }
                     x += h;
@@ -266,16 +306,16 @@ pub fn compute_territory_contours(
             }
         }
 
-        let triangles = if mesh_uv.len() > boundary.len() {
-            let delaunay = triangulate_delaunay_interior(&boundary, &mesh_uv);
+        let triangles = if mesh_uv.len() > n_boundary {
+            let delaunay = triangulate_delaunay_interior(&loops, &mesh_uv);
             if delaunay.is_empty() {
-                mesh_uv.truncate(boundary.len());
-                triangulate_polygon(&boundary)
+                mesh_uv.truncate(n_boundary);
+                triangulate_outer_loops(&loops)
             } else {
                 delaunay
             }
         } else {
-            triangulate_polygon(&boundary)
+            triangulate_outer_loops(&loops)
         };
 
         // Drape both to atomic centers (blend = 0.0) and onto the curved uv_mesh sheet (blend = 1.0).
@@ -290,14 +330,27 @@ pub fn compute_territory_contours(
             }
         };
 
-        let n_boundary = boundary.len();
         let mesh_3d_atoms: Vec<[f32; 3]> = mesh_uv.iter().map(|&uv| drape_atoms(uv)).collect();
         let mesh_3d_sheet: Vec<[f32; 3]> = mesh_uv.iter().map(|&uv| drape_sheet(uv)).collect();
 
+        let mut offset = 0;
+        let contours = loops
+            .iter()
+            .map(|ring| {
+                let range = offset..offset + ring.len();
+                offset = range.end;
+                ContourLoop {
+                    uv: ring.iter().map(|v| v.to_array()).collect(),
+                    atoms_3d: mesh_3d_atoms[range.clone()].to_vec(),
+                    sheet_3d: mesh_3d_sheet[range].to_vec(),
+                }
+            })
+            .collect();
+
         territories[t_idx].contour_triangles = triangles;
-        territories[t_idx].contour_uv = boundary.into_iter().map(|v| v.to_array()).collect();
-        territories[t_idx].contour_3d = mesh_3d_atoms[..n_boundary].to_vec();
-        territories[t_idx].contour_3d_sheet = mesh_3d_sheet[..n_boundary].to_vec();
+        territories[t_idx].contours = contours;
+        territories[t_idx].contour_area_a2 = contour_area_a2;
+        territories[t_idx].target_area_a2 = target_areas[t_idx];
         territories[t_idx].contour_mesh_uv = mesh_uv.into_iter().map(|v| v.to_array()).collect();
         territories[t_idx].contour_mesh_3d_atoms = mesh_3d_atoms;
         territories[t_idx].contour_mesh_3d_sheet = mesh_3d_sheet;
@@ -308,78 +361,82 @@ pub fn compute_territory_contours(
     }
 }
 
-/// Smooth `smin_poly` union of a single residue's atom discs at `p`.
+/// One atom's share of its territory: its fitted disc clipped by the radical axis of every
+/// overlapping atom from another residue, each inset by half the inter-territory gap.
+struct AtomCell {
+    center: Vec2,
+    radius: f32,
+    /// Half-planes `(n, offset)` keeping local points with `x · n ≤ offset`; only those that bound
+    /// the cell are kept, since each one costs an evaluation per grid sample.
+    planes: Vec<(Vec2, f32)>,
+    /// World-space bounding box, or `None` if the cell is empty.
+    bounds: Option<(Vec2, Vec2)>,
+}
+
+impl AtomCell {
+    fn new(center: Vec2, radius: f32, others: &[(Vec2, f32)], gap_a: f32) -> Self {
+        let candidates: Vec<(Vec2, f32)> = others
+            .iter()
+            .filter_map(|&(other, other_radius)| {
+                let d = other - center;
+                let dist = d.length();
+                (dist > 1e-6 && dist < radius + other_radius + gap_a).then(|| {
+                    let offset = (dist * dist + radius * radius - other_radius * other_radius) / (2.0 * dist);
+                    (d / dist, offset - 0.5 * gap_a)
+                })
+            })
+            .collect();
+
+        // Clip a polygon circumscribing the disc; edges remember which half-plane cut them.
+        const SEGMENTS: usize = 32;
+        let r = radius / (PI / SEGMENTS as f32).cos();
+        let mut polygon: Vec<Vec2> = (0..SEGMENTS)
+            .map(|k| Vec2::from_angle(2.0 * PI * k as f32 / SEGMENTS as f32) * r)
+            .collect();
+        let mut tags: Vec<Option<usize>> = vec![None; SEGMENTS];
+        for (k, &(normal, offset)) in candidates.iter().enumerate() {
+            (polygon, tags) = clip_half_plane(&polygon, &tags, normal, offset, Some(k));
+            if polygon.len() < 3 {
+                return Self { center, radius, planes: Vec::new(), bounds: None };
+            }
+        }
+
+        let mut bounding: Vec<usize> = tags.into_iter().flatten().collect();
+        bounding.sort_unstable();
+        bounding.dedup();
+        let lo = polygon.iter().fold(Vec2::splat(f32::INFINITY), |a, &b| a.min(b));
+        let hi = polygon.iter().fold(Vec2::splat(f32::NEG_INFINITY), |a, &b| a.max(b));
+        Self {
+            center,
+            radius,
+            planes: bounding.into_iter().map(|k| candidates[k]).collect(),
+            bounds: Some((center + lo, center + hi)),
+        }
+    }
+
+    /// Signed distance (negative inside), exact to the disc and to each radical axis, given the
+    /// disc distance `disc` already computed at `p`.
+    fn sdf_from_disc(&self, p: Vec2, disc: f32) -> f32 {
+        let local = p - self.center;
+        self.planes.iter().fold(disc, |d, &(n, offset)| d.max(local.dot(n) - offset))
+    }
+}
+
+/// Smooth `smin_poly` union of a residue's atom cells at `p`.
 #[inline]
-fn residue_smooth_sdf(p: Vec2, atoms: &[(Vec2, f32, Vec3)], blend_a: f32) -> f32 {
+fn territory_sdf(p: Vec2, cells: &[AtomCell], blend_a: f32) -> f32 {
     let mut d = f32::INFINITY;
-    for &(c, r, _) in atoms {
-        let sd = p.distance(c) - r;
+    for cell in cells {
+        // A cell's value is at least its disc distance, and `smin_poly` ignores values beyond
+        // `d + blend_a`, so its half-planes only matter when the disc is that close.
+        let disc = p.distance(cell.center) - cell.radius;
+        if disc >= d + blend_a {
+            continue;
+        }
+        let sd = cell.sdf_from_disc(p, disc);
         d = if d.is_infinite() { sd } else { smin_poly(d, sd, blend_a) };
     }
     d
-}
-
-/// Evaluates the Voronoi-clipped smooth union of `my_atoms` against `other_residues` (no bridges).
-/// Normalizes `(S_my - S_other)` by its local gradient magnitude so `voronoi_gap_a` is an exact
-/// perpendicular distance in Å without grazing-angle peeling, and protects each atom's hard core.
-fn evaluate_clipped_atoms_sdf(
-    p: Vec2,
-    my_atoms: &[(Vec2, f32, Vec3)],
-    other_residues: &[&[(Vec2, f32, Vec3)]],
-    params: &ContourParams,
-) -> f32 {
-    let s_my = residue_smooth_sdf(p, my_atoms, params.smin_blend_a);
-    if s_my > 0.5 || other_residues.is_empty() {
-        return s_my;
-    }
-
-    let nearest_other_smooth = |pt: Vec2| -> f32 {
-        let mut best = f32::INFINITY;
-        for &other_atoms in other_residues {
-            let so = residue_smooth_sdf(pt, other_atoms, params.smin_blend_a);
-            if so < best {
-                best = so;
-            }
-        }
-        best
-    };
-
-    let s_other = nearest_other_smooth(p);
-    let diff = s_my - s_other;
-
-    // Gradient-normalize `diff` via central differences so the gap is perpendicular in Å.
-    const EPS: f32 = 0.05;
-    let fx = (residue_smooth_sdf(p + Vec2::X * EPS, my_atoms, params.smin_blend_a)
-        - nearest_other_smooth(p + Vec2::X * EPS))
-        - (residue_smooth_sdf(p - Vec2::X * EPS, my_atoms, params.smin_blend_a)
-            - nearest_other_smooth(p - Vec2::X * EPS));
-    let fy = (residue_smooth_sdf(p + Vec2::Y * EPS, my_atoms, params.smin_blend_a)
-        - nearest_other_smooth(p + Vec2::Y * EPS))
-        - (residue_smooth_sdf(p - Vec2::Y * EPS, my_atoms, params.smin_blend_a)
-            - nearest_other_smooth(p - Vec2::Y * EPS));
-    let grad_norm = (Vec2::new(fx, fy) / (2.0 * EPS)).length().max(0.35);
-
-    let voronoi_clip = diff / grad_norm + 0.5 * params.voronoi_gap_a;
-    let clipped = s_my.max(voronoi_clip);
-
-    // Hard-core guard: never allow a large-ΔSASA neighbor to engulf an atom's own center core.
-    let mut core_my = f32::INFINITY;
-    for &(c, r, _) in my_atoms {
-        core_my = core_my.min(p.distance(c) - r.min(ATOM_CORE_RADIUS_A));
-    }
-    if core_my < 0.0 {
-        let mut core_other = f32::INFINITY;
-        for &other_atoms in other_residues {
-            for &(oc, orad, _) in other_atoms {
-                core_other = core_other.min(p.distance(oc) - orad.min(ATOM_CORE_RADIUS_A));
-            }
-        }
-        if core_my < core_other - 0.5 * params.voronoi_gap_a {
-            return clipped.min(core_my);
-        }
-    }
-
-    clipped
 }
 
 /// Signed distance to a finite oriented rectangle from `a` to `b` with half-width `hw`
@@ -401,14 +458,10 @@ fn sd_box_segment(p: Vec2, a: Vec2, b: Vec2, hw: f32) -> f32 {
     outside + inside
 }
 
-/// Unions rectangular bridge segments onto an already-clipped atom SDF without Voronoi clipping.
-/// Skipped when `bridge_capsule_radius_a <= 1e-4` and uses a bounded junction blend so
-/// `smin_blend_a` cannot bulge bridges into neighboring territories.
+/// Unions rectangular connector segments onto a territory SDF without clipping, using a bounded
+/// junction blend so `smin_blend_a` cannot bulge connectors into neighboring territories.
 fn union_bridges_sdf(mut d: f32, p: Vec2, bridges: &[(Vec2, Vec2)], params: &ContourParams) -> f32 {
     let hw = params.bridge_capsule_radius_a;
-    if hw <= 1e-4 {
-        return d;
-    }
     let k = hw.min(0.25);
     for &(a, b) in bridges {
         d = smin_poly(d, sd_box_segment(p, a, b, hw), k);
@@ -775,11 +828,39 @@ fn drape_uv_to_3d(
     }
 }
 
-/// Signed area of a closed polygon (positive when counter-clockwise).
-fn signed_area(poly: &[Vec2]) -> f32 {
-    let n = poly.len();
-    0.5 * (0..n).map(|i| poly[i].perp_dot(poly[(i + 1) % n])).sum::<f32>()
+/// How closely drawn territory areas match their targets across a map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerritoryAreaFit {
+    /// Total drawn area over total target area.
+    pub total_ratio: f32,
+    /// Mean of `contour_area_a2 / target_area_a2`.
+    pub mean_ratio: f32,
+    /// The ratio furthest from 1 (by log ratio); usually a tiny territory, which outline smoothing
+    /// shrinks proportionally more.
+    pub worst_ratio: f32,
+    /// Index into the territories of `worst_ratio`.
+    pub worst_territory: usize,
 }
+
+/// Summarizes drawn vs. target area over territories with a positive target, or `None` if none.
+pub fn territory_area_fit(territories: &[ResidueTerritory]) -> Option<TerritoryAreaFit> {
+    let ratios: Vec<(usize, f32)> = territories
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.target_area_a2 > 0.0)
+        .map(|(i, t)| (i, t.contour_area_a2 / t.target_area_a2))
+        .collect();
+    let &(worst_territory, worst_ratio) = ratios
+        .iter()
+        .max_by(|a, b| a.1.max(1e-6).ln().abs().total_cmp(&b.1.max(1e-6).ln().abs()))?;
+    let mean_ratio = ratios.iter().map(|&(_, r)| r).sum::<f32>() / ratios.len() as f32;
+    let (drawn, target) = territories
+        .iter()
+        .filter(|t| t.target_area_a2 > 0.0)
+        .fold((0.0, 0.0), |(d, t), terr| (d + terr.contour_area_a2, t + terr.target_area_a2));
+    Some(TerritoryAreaFit { total_ratio: drawn / target, mean_ratio, worst_ratio, worst_territory })
+}
+
 
 /// Applies Chaikin's corner-cutting algorithm to smooth a closed polygon `poly`.
 fn chaikin_smooth(poly: &[Vec2]) -> Vec<Vec2> {
@@ -853,6 +934,25 @@ fn triangulate_polygon(points: &[Vec2]) -> Vec<[u32; 3]> {
     triangles
 }
 
+/// Even-odd inside test across all loops, so separate pieces count as inside and holes do not.
+fn point_in_loops(p: Vec2, loops: &[Vec<Vec2>]) -> bool {
+    loops.iter().filter(|ring| point_in_polygon(p, ring)).count() % 2 == 1
+}
+
+/// Ear-clips each counter-clockwise loop independently, indexing into all loops concatenated.
+/// Holes are not cut out; this is only the fallback when Delaunay triangulation fails.
+fn triangulate_outer_loops(loops: &[Vec<Vec2>]) -> Vec<[u32; 3]> {
+    let mut triangles = Vec::new();
+    let mut offset = 0u32;
+    for ring in loops {
+        if signed_area(ring) > 0.0 {
+            triangles.extend(triangulate_polygon(ring).into_iter().map(|t| t.map(|i| i + offset)));
+        }
+        offset += ring.len() as u32;
+    }
+    triangles
+}
+
 /// Ray-casting point-in-polygon test in 2D.
 fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
     let n = poly.len();
@@ -886,11 +986,11 @@ fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     if orient >= 0.0 { det > 1e-10 } else { det < -1e-10 }
 }
 
-/// Bowyer–Watson 2D Delaunay triangulation of `points` (boundary `0..boundary.len()` + interior
-/// Steiner vertices), filtered to triangles whose centroid lies inside `boundary`.
-fn triangulate_delaunay_interior(boundary: &[Vec2], points: &[Vec2]) -> Vec<[u32; 3]> {
+/// Bowyer–Watson 2D Delaunay triangulation of `points` (every `loops` vertex + interior Steiner
+/// vertices), filtered to triangles whose centroid lies inside `loops`.
+fn triangulate_delaunay_interior(loops: &[Vec<Vec2>], points: &[Vec2]) -> Vec<[u32; 3]> {
     let n = points.len();
-    if n < 3 || boundary.len() < 3 {
+    if n < 3 || loops.iter().all(|ring| ring.len() < 3) {
         return Vec::new();
     }
 
@@ -957,14 +1057,14 @@ fn triangulate_delaunay_interior(boundary: &[Vec2], points: &[Vec2]) -> Vec<[u32
         }
     }
 
-    // Drop super-triangle vertices and keep only triangles strictly inside the concave boundary.
+    // Drop super-triangle vertices and keep only triangles inside the outline.
     let mut out = Vec::with_capacity(tris.len());
     for [a, b, c] in tris {
         if a >= n || b >= n || c >= n {
             continue;
         }
         let centroid = (pts[a] + pts[b] + pts[c]) / 3.0;
-        if point_in_polygon(centroid, boundary) {
+        if point_in_loops(centroid, loops) {
             // Ensure CCW winding.
             let cross = (pts[b] - pts[a]).perp_dot(pts[c] - pts[a]);
             if cross >= 0.0 {

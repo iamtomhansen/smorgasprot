@@ -21,7 +21,7 @@
 //! ## TODO
 //! - Consider a dedicated registration stiffness for cross-interface covalent/disulfide links.
 
-use super::contour::compute_territory_contours;
+use super::contour::{ContourParams, atom_padding_radius_a, compute_territory_contours};
 use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::{
     AtomNode, EdgeKind, InterfaceEdge, InterfaceMap, ProjectionPlane, ResidueTerritory,
@@ -67,6 +67,9 @@ crate::param_group! {
         min_dist_same_res_a: f32 = 1.45, 0.5..=4.0, "Same-residue min separation", "Å";
         /// Minimum 2D separation for atoms of different residues (Å).
         min_dist_diff_res_a: f32 = 2.15, 0.5..=4.0, "Diff-residue min separation", "Å";
+        /// Separate atoms of different residues by at least their territory radii (Dorling-style).
+        #[desc = "Pushes atoms of different residues apart until their ΔSASA territory discs stop overlapping, like a Dorling cartogram. Territories stay beside their atoms at high SASA scales, but 2D distances match 3D less closely; best for single-side illustrations. Spacing follows the analysis SASA scale."]
+        space_by_territory: bool = false, "Space atoms by territory size";
         /// 2D distance below which a pair is reported as an overlap (Å).
         overlap_diagnostic_dist_a: f32 = 1.90, 0.5..=4.0, "Overlap diagnostic threshold", "Å";
         /// Pull of each atom toward its residue's 2D centroid.
@@ -122,7 +125,7 @@ pub fn build_interface_map(
     let overlaps_before = count_same_side_overlaps(&nodes, params.relax.overlap_diagnostic_dist_a);
 
     // 4. Run coupled 2D spring + hard-core repulsion + contact registration relaxation
-    relax_interface_uv(&mut nodes, &territories, &edges, &initial_uv, &params.relax);
+    relax_interface_uv(&mut nodes, &territories, &edges, &initial_uv, &params.relax, &params.contour);
 
     // Record final 2D edge length and signed metric strain (dist_2d - dist_3d) on every InterfaceEdge
     for edge in &mut edges {
@@ -632,8 +635,12 @@ fn relax_interface_uv(
     edges: &[InterfaceEdge],
     initial_uv: &[Vec2],
     p: &RelaxParams,
+    contour: &ContourParams,
 ) {
     let n = nodes.len();
+    let territory_radii: Option<Vec<f32>> = p
+        .space_by_territory
+        .then(|| nodes.iter().map(|node| atom_padding_radius_a(node.buried_sasa_a2, contour)).collect());
     let mut pos: Vec<Vec2> = nodes.iter().map(|node| Vec2::from(node.pos_uv)).collect();
     let mut forces = vec![Vec2::ZERO; n];
 
@@ -682,6 +689,8 @@ fn relax_interface_uv(
                 }
                 let d_min = if nodes[i].territory == nodes[j].territory {
                     p.min_dist_same_res_a
+                } else if let Some(radii) = &territory_radii {
+                    p.min_dist_diff_res_a.max(radii[i] + radii[j])
                 } else {
                     p.min_dist_diff_res_a
                 };
