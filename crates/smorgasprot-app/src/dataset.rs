@@ -591,9 +591,43 @@ impl ViewerDataset {
         }
     }
 
-    /// Recomputes the active interface's residue territory contours from `draw_contour`.
+    /// Whether atoms are spaced by territory size (Dorling-style) in the 2D layout.
+    pub fn territory_spacing(&self) -> bool {
+        self.analysis_params.relax.space_by_territory
+    }
+
+    /// Turns Dorling-style territory spacing on or off (see `RelaxParams::space_by_territory`) and
+    /// re-flattens the active interface.
+    pub fn set_territory_spacing(&mut self, enabled: bool) {
+        self.analysis_params.relax.space_by_territory = enabled;
+        self.reflatten_active_interface();
+        self.recompute_active_interface_contours();
+    }
+
+    /// Re-runs the active interface's 2D layout, spacing territories at the drawn SASA scale
+    /// (`draw_contour`) rather than the analysis one, so spacing matches what is drawn.
+    fn reflatten_active_interface(&mut self) {
+        let mut params = self.analysis_params.clone();
+        params.contour = self.draw_contour.clone();
+        let Some(complex) = &self.complex else { return };
+        let Some(active_idx) = self.active_interface else { return };
+        let draw_chain_meshes = self.draw_chain_meshes();
+        if let Some(iface) = self.interfaces.get_mut(active_idx) {
+            // Only the layout settings differ from the build that already succeeded, and errors
+            // come from interface-graph extraction, which does not read them; on the off chance,
+            // the previous layout stays.
+            let _ = iface.recompute_analysis(complex, &draw_chain_meshes, &params);
+        }
+        self.draw_mesh_gen = self.draw_mesh_gen.wrapping_add(1);
+    }
+
+    /// Recomputes the active interface's residue territory contours from `draw_contour`; with
+    /// territory spacing on, the layout is rebuilt first, since spacing follows the SASA scale.
     pub fn recompute_active_interface_contours(&mut self) {
         self.contour_remesh_due = None;
+        if self.analysis_params.relax.space_by_territory {
+            self.reflatten_active_interface();
+        }
         let Some(active_idx) = self.active_interface else { return };
         if let Some(iface) = self.interfaces.get_mut(active_idx) {
             let sheet_ref = (!iface.draw_geometry.sheet_mesh.vertices.is_empty()

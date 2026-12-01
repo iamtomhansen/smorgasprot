@@ -284,6 +284,18 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                             ds.draw_contour.sasa_area_scale = scale;
                             contour_changed = true;
                         }
+                        let mut spacing = ds.territory_spacing();
+                        if ui
+                            .checkbox(&mut spacing, "Space atoms by territory size (Dorling)")
+                            .on_hover_text(
+                                "Pushes atoms of different residues apart until their territories stop \
+                                 overlapping. Keeps territories beside their atoms at large SASA scales, \
+                                 but 2D distances match 3D less closely.",
+                            )
+                            .changed()
+                        {
+                            ds.set_territory_spacing(spacing);
+                        }
                     });
                     let chan_mod = s.territories.fill != TerritoryLayerStyle::default().fill
                         || s.territories.stroke_width != TerritoryLayerStyle::default().stroke_width;

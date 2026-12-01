@@ -17,7 +17,7 @@ use super::definition::InterfaceSide;
 use crate::structure::{ChainName, AtomIdx, ResidueIdx};
 use crate::isosurface::SurfaceMesh;
 pub use crate::contacts::EdgeKind;
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 /// How far the open-book hinge is from the interface plane (in Å).

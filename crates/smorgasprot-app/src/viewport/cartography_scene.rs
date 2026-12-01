@@ -181,6 +181,24 @@ pub fn paint(
         cx.painter.circle_stroke(pos, radius + HOVER_RING_OFFSET_PX, Stroke::new(HOVER_RING_WIDTH_PX, cx.pal.chrome.hover_ring()));
     }
     paint_labels(&cx, nodes);
+    paint_scale_gizmo(&cx);
+}
+
+/// Inset (px) of the scale gizmo from the viewport's bottom-right corner.
+const SCALE_GIZMO_MARGIN_PX: f32 = 16.0;
+/// Space (px) between the scale gizmo's square and its label.
+const SCALE_GIZMO_LABEL_GAP_PX: f32 = 4.0;
+const SCALE_GIZMO_FONT_PX: f32 = 11.0;
+
+/// A 1 Å² square in the bottom-right corner to read territory areas against. The camera is
+/// orthographic, so 1 Å spans `zoom` pixels at any depth.
+fn paint_scale_gizmo(cx: &Ctx) {
+    let ink = cx.pal.chrome.ink;
+    let anchor = cx.rect.right_bottom() - vec2(SCALE_GIZMO_MARGIN_PX, SCALE_GIZMO_MARGIN_PX);
+    let label = cx.painter.text(anchor, Align2::RIGHT_BOTTOM, "1 Å²", FontId::proportional(SCALE_GIZMO_FONT_PX), ink);
+    let side = cx.camera.zoom;
+    let center = Pos2::new(label.center().x, label.top() - SCALE_GIZMO_LABEL_GAP_PX - 0.5 * side);
+    cx.painter.rect_filled(Rect::from_center_size(center, vec2(side, side)), 0.0, ink);
 }
 
 /// Plane-local unit vector pointing toward the orthographic viewer (inverse of `CameraState::rotate`).
