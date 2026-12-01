@@ -3,7 +3,7 @@
 
 mod draw;
 
-use egui::{Color32, Painter, Rect, Response, Sense, Stroke, Ui, Vec2, Widget};
+use egui::{Color32, Painter, Rect, Response, Sense, Stroke, Ui, Vec2, Widget, WidgetInfo, WidgetType};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -13,6 +13,8 @@ pub enum Icon {
     Fetch,
     /// Blank page with a folded corner: start empty.
     Blank,
+    /// Prompt chevron in a box: the message console.
+    Console,
 }
 
 impl Icon {
@@ -28,6 +30,7 @@ impl Icon {
             Self::Open => draw::folder(painter, &frame),
             Self::Fetch => draw::database(painter, &frame),
             Self::Blank => draw::page(painter, &frame),
+            Self::Console => draw::console(painter, &frame),
         }
     }
 }
@@ -71,6 +74,61 @@ impl Widget for IconTile<'_> {
                 egui::FontId::proportional(14.0),
                 visuals.text_color(),
             );
+        }
+        response
+    }
+}
+
+/// A compact selectable button: the icon at text height before a label, for toolbars and status
+/// bars. Looks and behaves like `Ui::selectable_label`.
+pub struct IconButton<'a> {
+    icon: Icon,
+    label: &'a str,
+    selected: bool,
+}
+
+impl<'a> IconButton<'a> {
+    pub fn new(icon: Icon, label: &'a str) -> Self {
+        Self { icon, label, selected: false }
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+}
+
+impl Widget for IconButton<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let galley = ui.painter().layout_no_wrap(self.label.to_owned(), font.clone(), Color32::PLACEHOLDER);
+        let padding = ui.spacing().button_padding;
+        let gap = ui.spacing().icon_spacing;
+        let icon_side = font.size;
+        let size = Vec2::new(
+            2.0 * padding.x + icon_side + gap + galley.size().x,
+            (2.0 * padding.y + galley.size().y.max(icon_side)).max(ui.spacing().interact_size.y),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label)
+        });
+
+        if ui.is_rect_visible(rect) {
+            let visuals = ui.style().interact_selectable(&response, self.selected);
+            let painter = ui.painter();
+            if self.selected || response.hovered() || response.highlighted() || response.has_focus() {
+                let frame = rect.expand(visuals.expansion);
+                painter.rect(frame, visuals.corner_radius, visuals.weak_bg_fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+            }
+            let color = visuals.text_color();
+            let icon_rect = Rect::from_center_size(
+                egui::pos2(rect.left() + padding.x + 0.5 * icon_side, rect.center().y),
+                Vec2::splat(icon_side),
+            );
+            self.icon.paint(painter, icon_rect, color);
+            let text_pos = egui::pos2(icon_rect.right() + gap, rect.center().y - 0.5 * galley.size().y);
+            painter.galley(text_pos, galley, color);
         }
         response
     }

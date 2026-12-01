@@ -63,10 +63,11 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                     ui.add_space(12.0);
                     ui.label(
                         RichText::new(
-                            "This browser version runs on a single thread, so large interfaces build \
-                             slowly. For full speed and every feature, download the desktop app.",
+                            "This browser version runs on a single CPU thread, so large interfaces \
+                             may be slow. For full speed and every feature, download the desktop app!",
                         )
                         .weak()
+                        .color(egui::Color32::GOLD)
                         .small(),
                     );
                 }

@@ -2,8 +2,8 @@
 //! status bar), lets the user cancel it, and hands finished results to the app.
 //!
 //! How a job runs is up to its starter. [`JobQueue::spawn`] runs CPU work on a thread natively;
-//! wasm has no threads, so it runs on the UI thread one frame after it's queued, letting its label
-//! paint before the work blocks. [`JobQueue::spawn_with`] completes whenever something external
+//! wasm has no threads, so it runs on the UI thread once a frame showing its label (and the busy
+//! overlay) has painted, since the page is frozen until it finishes. [`JobQueue::spawn_with`] completes whenever something external
 //! does (a download, a browser file picker). Either way the result comes back through a channel.
 //!
 //! Cancellation is cooperative: [`JobQueue::cancel`] drops the job at once, discarding any later
@@ -24,8 +24,9 @@ pub enum JobOutput {
     Opened { datasets: Vec<ViewerDataset>, elapsed: Duration },
     /// A computed interface for the dataset with instance id `dataset`.
     InterfaceBuilt { dataset: u64, target: InterfaceTarget, interface: Box<InterfaceViewData> },
-    /// A file chosen in the browser's file picker, or `None` if the picker was dismissed.
-    Picked(Option<InputFile>),
+    /// A file ready to load: chosen in the browser's picker (`None` if dismissed) or downloaded.
+    /// `warning` notes anything that went wrong on the way without stopping the load.
+    Received { file: Option<InputFile>, warning: Option<String> },
 }
 
 /// A unit of background work; `Err` carries a user-facing message.
@@ -87,9 +88,11 @@ struct Job {
     label: String,
     cancel: CancelToken,
     rx: Receiver<JobResult>,
-    /// wasm CPU work waiting for its first poll, so its label paints before it blocks.
+    /// wasm CPU work waiting to run, and whether a frame has been laid out since it was queued.
     #[cfg(target_arch = "wasm32")]
     deferred: Option<(Box<dyn FnOnce() -> JobResult>, Completer)>,
+    #[cfg(target_arch = "wasm32")]
+    shown: bool,
 }
 
 /// A job in flight, as shown in the status bar.
@@ -164,6 +167,8 @@ impl JobQueue {
             rx,
             #[cfg(target_arch = "wasm32")]
             deferred: None,
+            #[cfg(target_arch = "wasm32")]
+            shown: false,
         };
         (job, Completer { tx, ctx: ctx.clone(), cancel })
     }
@@ -217,14 +222,30 @@ impl JobQueue {
     pub fn is_busy(&self) -> bool {
         !self.jobs.is_empty()
     }
+
+    /// The label of the job that will freeze the page when it runs, if one is queued (wasm runs
+    /// CPU work on the UI thread).
+    #[cfg(target_arch = "wasm32")]
+    pub fn blocking_label(&self) -> Option<&str> {
+        self.jobs.iter().find(|j| j.deferred.is_some()).map(|j| j.label.as_str())
+    }
 }
 
 impl Job {
     fn try_take(&mut self) -> Option<JobResult> {
         #[cfg(target_arch = "wasm32")]
-        if let Some((work, completer)) = self.deferred.take() {
-            // Runs on the poll after queueing (see `spawn`), then delivers like any other job.
-            completer.finish(work());
+        if self.deferred.is_some() {
+            // The first poll lets a frame paint the label; the next runs the work (see `spawn`).
+            if !self.shown {
+                self.shown = true;
+                if let Some((_, completer)) = &self.deferred {
+                    completer.ctx.request_repaint();
+                }
+                return None;
+            }
+            if let Some((work, completer)) = self.deferred.take() {
+                completer.finish(work());
+            }
         }
         match self.rx.try_recv() {
             Ok(result) => Some(result),

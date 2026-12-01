@@ -1,12 +1,17 @@
 //! Principle UI panels: side, top, and bottom surrounding the viewport.
 
 mod cartography_controls;
+#[cfg(target_arch = "wasm32")]
+pub mod busy_overlay;
 pub mod console;
 pub mod drop_overlay;
 pub mod fetch_dialog;
 mod garnish_controls;
 mod inspector;
 pub mod preferences;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod quit_dialog;
+pub mod side_dock;
 mod slice_controls;
 pub mod status_bar;
 pub mod top_bar;

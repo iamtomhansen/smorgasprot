@@ -181,6 +181,7 @@ pub fn build_ball_stick_scene(
     atom_draw: &AtomDrawParams,
     lenses_params: &LensParams,
     pal: &Palette,
+    chain_shown: impl Fn(usize) -> bool,
     to_local_with_offset: impl Fn(usize, [f32; 3]) -> Vec3,
     line_draws: &mut Vec<GpuLineDraw>,
     disc_draws: &mut Vec<GpuDiscDraw>,
@@ -188,7 +189,10 @@ pub fn build_ball_stick_scene(
     let Some(complex) = &ds.complex else {
         return Vec::new();
     };
-    let mask = select_ball_stick_atoms(ds, complex, rep.params.scope);
+    let mut mask = select_ball_stick_atoms(ds, complex, rep.params.scope);
+    for atom in &complex.atoms {
+        mask[atom.idx.0 as usize] &= chain_shown(atom.chain_idx.0 as usize);
+    }
     if !mask.iter().any(|&b| b) {
         return Vec::new();
     }

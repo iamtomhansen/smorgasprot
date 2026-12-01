@@ -163,14 +163,42 @@ pub fn button_popover(ui: &mut Ui, id_salt: &str, button: &egui::Response, add_c
         // Snapshot nested popup state before drawing so ComboBox selection doesn't close the outer popover.
         let nested_popup_was_open = ui.ctx().memory(|m| m.any_popup_open());
         let pos = button.rect.left_bottom() + vec2(0.0, 4.0);
+        // Grow down to the window's margin, and scroll only once the content (as measured on an
+        // earlier frame) would run past it.
+        let screen = ui.ctx().screen_rect();
+        let frame = egui::Frame::popup(ui.style());
+        let room = (screen.bottom() - pos.y - POPOVER_SCREEN_MARGIN - frame.total_margin().sum().y)
+            .max(POPOVER_MIN_HEIGHT);
+        let height_key = this_id.with("content_height");
+        if opened {
+            ui.ctx().data_mut(|d| d.remove::<f32>(height_key));
+        }
+        let last_height: Option<f32> = ui.ctx().data(|d| d.get_temp(height_key));
+        let overflows = last_height.is_some_and(|h| h > room);
         let area_resp = egui::Area::new(this_id)
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
-            .constrain_to(ui.ctx().screen_rect())
+            .constrain_to(screen)
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(POPOVER_MIN_WIDTH);
-                    add_contents(ui);
+                // The first frame only measures, so the popover appears at its final size.
+                if last_height.is_none() {
+                    ui.set_invisible();
+                }
+                frame.show(ui, |ui| {
+                    let contents = |ui: &mut Ui| {
+                        ui.set_min_width(POPOVER_MIN_WIDTH);
+                        add_contents(ui);
+                        let height = ui.min_rect().height();
+                        if last_height != Some(height) {
+                            ui.ctx().data_mut(|d| d.insert_temp(height_key, height));
+                            ui.ctx().request_repaint();
+                        }
+                    };
+                    if overflows {
+                        egui::ScrollArea::vertical().id_salt(this_id).max_height(room).show(ui, contents);
+                    } else {
+                        contents(ui);
+                    }
                 });
             });
 
@@ -189,6 +217,11 @@ pub fn button_popover(ui: &mut Ui, id_salt: &str, button: &egui::Response, add_c
     }
     opened
 }
+
+/// Gap (px) kept between a popover and the window's bottom edge.
+const POPOVER_SCREEN_MARGIN: f32 = 12.0;
+/// Shortest a popover gets before it is pushed up instead (px).
+const POPOVER_MIN_HEIGHT: f32 = 200.0;
 
 /// Only one popover is open at a time; this holds its id.
 const ACTIVE_POPOVER_KEY: &str = "active_customize_popover";
@@ -695,5 +728,43 @@ impl ParamVisitor for PopoverParamEditor<'_> {
         if let Some(text) = self.text_field(meta, &current, "not set") {
             *value = text.into();
         }
+    }
+}
+
+/// A workspace tab: rounded top corners and a flat bottom, filled with the selection color when
+/// selected. Styled like the side panels' edge tabs.
+pub struct Tab<'a> {
+    label: &'a str,
+    selected: bool,
+}
+
+impl<'a> Tab<'a> {
+    pub fn new(label: &'a str, selected: bool) -> Self {
+        Self { label, selected }
+    }
+}
+
+impl egui::Widget for Tab<'_> {
+    fn ui(self, ui: &mut Ui) -> egui::Response {
+        let padding = ui.spacing().button_padding + vec2(6.0, 2.0);
+        let galley = egui::WidgetText::from(self.label).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Button,
+        );
+        let (rect, response) = ui.allocate_exact_size(galley.size() + 2.0 * padding, egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), self.selected, self.label)
+        });
+        if ui.is_rect_visible(rect) {
+            let visuals = ui.style().interact_selectable(&response, self.selected);
+            let r = visuals.corner_radius.nw.max(4);
+            let corners = egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
+            let fill = if self.selected { visuals.bg_fill } else { visuals.weak_bg_fill };
+            ui.painter().rect(rect, corners, fill, visuals.bg_stroke, egui::StrokeKind::Inside);
+            ui.painter().galley(rect.min + padding, galley, visuals.text_color());
+        }
+        response
     }
 }

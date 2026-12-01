@@ -2,8 +2,8 @@
 
 use crate::action::{Action, ExportAction, LoadAction, WorkspaceAction};
 use crate::state::{UiState, WorkspaceTab};
+use super::widgets::Tab;
 use egui::Ui;
-use smorgasprot_core::InterfaceSide;
 
 /// Renders the menu bar; app-level effects are pushed to `actions`.
 pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut Vec<Action>) {
@@ -27,43 +27,35 @@ pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut V
                 actions.push(Action::Export(ExportAction::Png));
                 ui.close_menu();
             }
+            // Slated for future removal or refactor.
             // if ui.button("Export Standalone HTML Report…").clicked() {
             //     actions.push(Action::Export(ExportAction::Html));
             //     ui.close_menu();
             // }
-            ui.separator();
-            if ui.button("Preferences…").clicked() {
-                state.panels.preferences = !state.panels.preferences;
-                ui.close_menu();
-            }
+
             // Browsers own the tab lifecycle, so Quit is native-only.
             #[cfg(not(target_arch = "wasm32"))]
             {
                 ui.separator();
                 if ui.button("Quit").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    state.dialogs.confirm_quit = true;
+                    ui.close_menu();
                 }
+            }
+        });
+
+        // Edit menu
+        ui.menu_button("Edit", |ui| {
+            if ui.button("Preferences…").clicked() {
+                state.panels.preferences = !state.panels.preferences;
+                ui.close_menu();
             }
         });
 
         // View menu
         ui.menu_button("View", |ui| {
-            if ui.button("Reset Camera / Align to Tangent Plane Π").clicked() {
+            if ui.button("Reset Camera").clicked() {
                 state.active_camera_mut().reset();
-                ui.close_menu();
-            }
-            ui.separator();
-            let s = &mut state.cartography;
-            if ui.button("Solo Group A").clicked() {
-                s.solo(InterfaceSide::SideA);
-                ui.close_menu();
-            }
-            if ui.button("Solo Group B").clicked() {
-                s.solo(InterfaceSide::SideB);
-                ui.close_menu();
-            }
-            if ui.button("Show Both Groups").clicked() {
-                s.show_both();
                 ui.close_menu();
             }
             ui.separator();
@@ -72,19 +64,19 @@ pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut V
             ui.checkbox(&mut state.panels.left_controls, "Controls Panel");
             ui.checkbox(&mut state.panels.right_inspector, "Inspector Panel");
             ui.checkbox(&mut state.panels.status_bar, "Status Bar");
-            ui.checkbox(&mut state.panels.console, "Console");
         });
     });
 
     if has_dataset {
-        ui.separator();
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             for (tab, label) in [
                 (WorkspaceTab::Slice, "1. Slice (Interfaces)"),
                 (WorkspaceTab::Cartography, "2. Sandwich (2D/3D Cartography)"),
                 (WorkspaceTab::Garnish, "3. Garnish (Presentation)"),
             ] {
-                if ui.selectable_label(state.active_tab == tab, label).clicked() {
+                if ui.add(Tab::new(label, state.active_tab == tab)).clicked() {
                     state.switch_tab(tab);
                 }
             }

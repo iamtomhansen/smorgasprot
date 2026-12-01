@@ -57,17 +57,17 @@ smorgasprot/
         ├── loader.rs             Load pipeline (parse → partition → map → meshes), built-in examples; handles LoadAction
         ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
-        ├── fetch.rs              PDB entry IDs (classic and extended) and FetchParams (server, download folder, local mirror); downloading not yet wired
+        ├── fetch.rs              PDB entry IDs, FetchParams, download URLs (RCSB/PDBe/PDBj via ehttp), native mirror + download-folder lookup
         ├── persistence.rs        config.rs (preferences), session.rs (session files) — drafted, not yet wired into lib.rs
         ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
         ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
         ├── console.rs            Console: timestamped message log; the status bar shows the newest entry
         ├── state.rs              UiState; options, tween, view_params
         ├── style.rs              palette, lenses, sizing
-        ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile widget
-        ├── panels.rs             top_bar, status_bar, console, fetch_dialog, welcome, complex/interface controls, inspector, widgets
+        ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile and IconButton widgets
+        ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
         │                         (panels/parameters.rs is drafted but not yet wired into panels.rs)
-        ├── viewport.rs           Input, picking, scene dispatch; complex_scene, interface_scene, gizmo, grid, draw_list, plane_space, gpu_surface
+        ├── viewport.rs           Input, picking, right-click menu, scene dispatch; complex_scene, cartography_scene, gizmo, grid, scale_bar, draw_list, plane_space, ball_stick_mesh, cartoon_mesh
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG), html.rs + template.html (frozen viewer), server.rs (--serve)
 ```
 
@@ -187,4 +187,4 @@ All persisted structs use `#[serde(default)]`, so older files keep loading as fi
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
 - **HTML export**: `--export-html [out.html]` or File → Export. `ViewerDataset`'s JSON field names are a frozen contract with `template.html`.
 - **Live server**: `--serve` hosts the HTML report and recomputes on chain reassignment (`POST /api/recompute`).
-- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup. Planned: browser file picker, PDB API fetch.
+- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.

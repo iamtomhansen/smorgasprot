@@ -8,13 +8,14 @@ use super::complex_scene::build_geodesic_spheres_mesh;
 use super::draw_list::DrawList;
 use super::grid;
 use super::plane_space::PlaneFrame;
+use super::scale_bar::{self, ScaleMark};
 use crate::camera::CameraState;
 use crate::dataset::{InterfaceViewData, ViewerDataset};
 use crate::render::{GpuDiscDraw, GpuLineDraw, GpuMeshDraw, GpuMeshKey, GpuSurfaceRenderer};
 use crate::state::{
     AtomDrawParams, AtomSizeMode, CartographyViewSettings, ColorLens, EdgeColorLens, EdgeWidthLens, GridParams,
-    LensParams, NodeStrokeColorLens, PresentationStyle, RenderingSettings, RibbonStyle, Selection, SphereQuality,
-    TerritoryColorLens, UiState,
+    LensParams, NodeStrokeColorLens, PresentationStyle, RenderingSettings, RibbonStyle, SIDE_PAINT_ORDER, Selection,
+    SphereQuality, TerritoryColorLens, UiState,
 };
 use crate::style::{LabelPosition, Palette, lenses, palette, sizing};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
@@ -27,7 +28,7 @@ use std::hash::{Hash, Hasher};
 
 /// Sides at or below this opacity are not drawn.
 const MIN_DRAW_ALPHA: f32 = 0.02;
-/// Sides at or below this opacity (e.g. soloed out) are ghosted: no picking, springs, or arcs.
+/// Sides at or below this opacity (faded out under Group visibility) are ghosted: no picking, springs, or arcs.
 const MIN_INTERACTIVE_ALPHA: f32 = 0.05;
 /// Maximum pointer distance (px) for hovering an atom.
 const PICK_RADIUS_PX: f32 = 14.0;
@@ -181,24 +182,9 @@ pub fn paint(
         cx.painter.circle_stroke(pos, radius + HOVER_RING_OFFSET_PX, Stroke::new(HOVER_RING_WIDTH_PX, cx.pal.chrome.hover_ring()));
     }
     paint_labels(&cx, nodes);
-    paint_scale_gizmo(&cx);
-}
-
-/// Inset (px) of the scale gizmo from the viewport's bottom-right corner.
-const SCALE_GIZMO_MARGIN_PX: f32 = 16.0;
-/// Space (px) between the scale gizmo's square and its label.
-const SCALE_GIZMO_LABEL_GAP_PX: f32 = 4.0;
-const SCALE_GIZMO_FONT_PX: f32 = 11.0;
-
-/// A 1 Å² square in the bottom-right corner to read territory areas against. The camera is
-/// orthographic, so 1 Å spans `zoom` pixels at any depth.
-fn paint_scale_gizmo(cx: &Ctx) {
-    let ink = cx.pal.chrome.ink;
-    let anchor = cx.rect.right_bottom() - vec2(SCALE_GIZMO_MARGIN_PX, SCALE_GIZMO_MARGIN_PX);
-    let label = cx.painter.text(anchor, Align2::RIGHT_BOTTOM, "1 Å²", FontId::proportional(SCALE_GIZMO_FONT_PX), ink);
-    let side = cx.camera.zoom;
-    let center = Pos2::new(label.center().x, label.top() - SCALE_GIZMO_LABEL_GAP_PX - 0.5 * side);
-    cx.painter.rect_filled(Rect::from_center_size(center, vec2(side, side)), 0.0, ink);
+    if state.view_params.overlays.show_scale_bar {
+        scale_bar::paint(cx.painter, cx.rect, cx.camera.zoom, ScaleMark::UnitArea, cx.pal.chrome.ink);
+    }
 }
 
 /// Plane-local unit vector pointing toward the orthographic viewer (inverse of `CameraState::rotate`).
@@ -288,7 +274,7 @@ fn paint_gpu_scene(
     let mut line_draws = Vec::new();
     let mut disc_draws = Vec::new();
 
-    if cx.grid.alpha > 0.004 && cx.grid.grid_extent_a > 0.0 {
+    if cx.grid.visible() {
         grid::for_each_segment(cx.grid, |a, b| {
             line_draws.push(GpuLineDraw {
                 a,
@@ -398,7 +384,7 @@ fn paint_gpu_scene(
                     nearest_atom: Vec::new(),
                 };
                 let c = std::mem::take(&mut cols[slot]);
-                let sig = hash_dynamic_mesh(&mesh, &c, (slot as u64) << 32 | cx.s.side_a_on_top as u64);
+                let sig = hash_dynamic_mesh(&mesh, &c, (slot as u64) << 32);
                 terr_meshes[slot] = Some((mesh, c, alphas[slot], sig));
             }
         }
@@ -509,7 +495,6 @@ fn paint_gpu_scene(
 
     // ── Atom nodes (2D Disc, 3D Billboard, or 3D Geodesic Sphere mesh) ─────────
     let atom_pres = &cx.s.atoms.presentation;
-    let top_side = if cx.s.side_a_on_top { InterfaceSide::SideA } else { InterfaceSide::SideB };
     let mut hover_ring = None;
     let mut atom_meshes: [Option<(SurfaceMesh, Vec<Color32>, f32, u64)>; 2] = [None, None];
     if let Some(preset) = atom_pres.quality.geodesic_preset() {
@@ -518,7 +503,7 @@ fn paint_gpu_scene(
         for_each_atom(cx, selection, |idx, radius_pt, fill, _outline, hovered| {
             let side = cx.iface.map.nodes[idx].side;
             let slot = if side == InterfaceSide::SideA { 0 } else { 1 };
-            let layer_step = if side == top_side { 10.0 } else { 9.0 };
+            let layer_step = if side == InterfaceSide::SideA { 10.0 } else { 9.0 };
             if let Some((fill_color, fill_alpha)) = fill {
                 alphas[slot] = fill_alpha;
                 let world_pos = to_world.transform_point3(local_nodes[idx] + cam_step * layer_step);
@@ -542,7 +527,7 @@ fn paint_gpu_scene(
         for_each_atom(cx, selection, |idx, radius_pt, fill, outline, hovered| {
             if (fill.is_some() || outline.is_some()) && alpha_mul > MIN_DRAW_ALPHA {
                 let side = cx.iface.map.nodes[idx].side;
-                let layer_step = if side == top_side { 10.0 } else { 9.0 };
+                let layer_step = if side == InterfaceSide::SideA { 10.0 } else { 9.0 };
                 let (fill_color, fill_alpha) = fill.unwrap_or((Color32::TRANSPARENT, 0.0));
                 let (outline_color, outline_alpha, outline_pt) = outline.unwrap_or((Color32::TRANSPARENT, 0.0, 0.0));
                 disc_draws.push(GpuDiscDraw {
@@ -833,7 +818,7 @@ fn for_each_backbone_chain(cx: &Ctx, mut emit: impl FnMut(&[Vec3], Color32, f32,
     }
 }
 
-/// Residue territory polygons styled by fill/stroke lenses; iterates per `side_paint_order`.
+/// Residue territory polygons styled by fill/stroke lenses; iterates per `SIDE_PAINT_ORDER`.
 fn for_each_territory(
     cx: &Ctx,
     selection: &Selection,
@@ -844,7 +829,7 @@ fn for_each_territory(
     let fixed_stroke_w = cx.s.territories.stroke_width.fixed;
     let blend = cx.s.contour_sheet_blend.clamp(0.0, 0.99);
 
-    for (side_idx, side) in cx.s.side_paint_order().into_iter().enumerate() {
+    for (side_idx, side) in SIDE_PAINT_ORDER.into_iter().enumerate() {
         let alpha = cx.s.side_alpha(side);
         if alpha <= MIN_DRAW_ALPHA {
             continue;
@@ -1051,7 +1036,6 @@ fn for_each_atom(
                     fill_lens,
                     cx.s.atoms.fill.fixed,
                     cx.s.bfactor_mode,
-                    cx.s.side_a_on_top,
                     cx.lenses,
                     cx.pal,
                 ),
@@ -1074,7 +1058,6 @@ fn for_each_atom(
                     stroke_color_lens,
                     cx.s.atoms.stroke_color.fixed,
                     cx.s.bfactor_mode,
-                    cx.s.side_a_on_top,
                     hovered,
                     cx.lenses,
                     cx.pal,
@@ -1092,7 +1075,7 @@ fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
     if cx.s.territories.labels.enabled {
         let terr_font = FontId::proportional((cx.camera.zoom * TERRITORY_FONT_ZOOM_SCALE).clamp(TERRITORY_FONT_MIN_PX, TERRITORY_FONT_MAX_PX));
         let blend = cx.s.contour_sheet_blend.clamp(0.0, 0.99);
-        for side in cx.s.side_paint_order() {
+        for side in SIDE_PAINT_ORDER {
             let alpha = cx.s.side_alpha(side);
             if alpha <= MIN_DRAW_ALPHA {
                 continue;

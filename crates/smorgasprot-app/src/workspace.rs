@@ -7,7 +7,7 @@ use crate::action::{InterfaceAction, WorkspaceAction};
 use crate::console::Console;
 use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
 use crate::jobs::{JobKind, JobOutput, JobQueue};
-use crate::state::{SurfaceCulling, UiState};
+use crate::state::{SurfaceCulling, UiState, WorkspaceTab};
 
 #[derive(Default)]
 pub struct Workspace {
@@ -104,6 +104,7 @@ impl Workspace {
         self.datasets = datasets;
         self.active = 0;
         state.selection.clear();
+        state.switch_tab(WorkspaceTab::Slice);
         let has_interface = self.active().is_some_and(|ds| ds.active_interface().is_some());
         state.garnish.retarget_color_defaults(has_interface);
 

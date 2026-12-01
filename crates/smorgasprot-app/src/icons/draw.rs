@@ -59,3 +59,11 @@ pub fn page(painter: &Painter, f: &Frame) {
     f.closed(painter, &[(0.22, 0.10), (0.60, 0.10), (0.78, 0.28), (0.78, 0.90), (0.22, 0.90)]);
     f.open(painter, &[(0.60, 0.10), (0.60, 0.28), (0.78, 0.28)]);
 }
+
+/// A simple console >.
+pub fn console(painter: &Painter, f: &Frame) {
+    // Box
+    f.closed(painter, &[(0.10, 0.10), (0.90, 0.10), (0.90, 0.90), (0.10, 0.90)]);
+    // > chevron
+    f.open(painter, &[(0.30, 0.33), (0.70, 0.50), (0.30, 0.77)]);
+}

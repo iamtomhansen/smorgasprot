@@ -8,7 +8,7 @@ use super::widgets::{
 };
 use crate::dataset::ViewerDataset;
 use crate::state::{
-    AtomLayerStyle, AtomSizeMode, BoundaryLayerStyle, ChannelPreset, ColorLens, EdgeColorLens, EdgeLayerStyle,
+    AtomLayerStyle, AtomSizeMode, ChannelPreset, ColorLens, EdgeColorLens, EdgeLayerStyle,
     EdgeWidthLens, LabelBuilder, NodeStrokeColorLens, PresentationCaps, RibbonStyle, SheetColorMode,
     TerritoryColorLens, TerritoryLayerStyle, TerritoryStrokeLens, Tween, UiState,
 };
@@ -20,7 +20,7 @@ const CONTOUR_REMESH_DEBOUNCE_S: f64 = 0.2;
 
 /// Renders the Sandwich (Cartography) tab's side panel.
 pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
-    ui.heading("Sandwich Cartography");
+    ui.heading("Sandwich cartography");
     ui.add_space(4.0);
     let side_a_color = state.palette.sides.side_light(InterfaceSide::SideA);
     let side_b_color = state.palette.sides.side_light(InterfaceSide::SideB);
@@ -31,8 +31,8 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
         let t = s.flatten.value;
         let label = if t < 0.05 { "3D" } else if t > 0.95 { "2D map" } else { "bas-relief" };
         tween_slider(ui, &mut s.flatten, label);
-        tween_presets(ui, &mut s.flatten, &[("3D (0.0)", 0.0), ("Bas-relief (0.5)", 0.5), ("2D map (1.0)", 1.0)]);
-        ui.checkbox(&mut s.use_relaxed_uv, "Spring-relaxed 2D (vs. tangent plane)");
+        tween_presets(ui, &mut s.flatten, &[("3D", 0.0), ("Bas-relief", 0.5), ("2D map", 1.0)]);
+        ui.checkbox(&mut s.use_relaxed_uv, "De-overlap atoms");
         ui.separator();
         let sheet_color_dirty = s.sheet_color != SheetColorMode::default();
         ui.horizontal(|ui| {
@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                         "carto_sheet_pres",
                         "Interface sheet presentation",
                         &mut s.sheet.presentation,
-                        &BoundaryLayerStyle::default_presentation(),
+                        &s.sheet.baseline,
                         PresentationCaps {
                             shading: true,
                             culling: true,
@@ -386,10 +386,6 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                 group_visibility_row(ui, name_a, &mut s.side_a_alpha);
                 group_visibility_row(ui, name_b, &mut s.side_b_alpha);
             });
-        // A pure presentation choice — doesn't touch `InterfacePartition`'s actual chain-to-side assignment.
-        let on_top_name = ds.group_name(if s.side_a_on_top { InterfaceSide::SideA } else { InterfaceSide::SideB });
-        ui.checkbox(&mut s.side_a_on_top, format!("{on_top_name} draws on top"));
-
         ui.separator();
         ui.checkbox(&mut s.show_backbone, "3D Cα backbone ribbons");
     });

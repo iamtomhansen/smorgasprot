@@ -13,7 +13,7 @@ use std::time::SystemTime;
 #[cfg(not(target_arch = "wasm32"))]
 const LOCAL_CONFIG_NAME: &str = "smorgasprot.ron";
 #[cfg(not(target_arch = "wasm32"))]
-const APP_DIR_NAME: &str = "smorgasprot";
+pub const APP_DIR_NAME: &str = "smorgasprot";
 #[cfg(not(target_arch = "wasm32"))]
 const USER_CONFIG_NAME: &str = "config.ron";
 

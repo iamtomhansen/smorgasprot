@@ -271,6 +271,9 @@ impl TerritoryLayerStyle {
     }
 }
 
+/// Back-to-front paint order for side-layered geometry (territories, labels): Group A reads on top.
+pub const SIDE_PAINT_ORDER: [InterfaceSide; 2] = [InterfaceSide::SideB, InterfaceSide::SideA];
+
 /// Camera, morph, visual-channel layers, and tweened group settings for the Cartography (Sandwich) workspace tab.
 #[derive(Clone, Debug)]
 pub struct CartographyViewSettings {
@@ -298,14 +301,11 @@ pub struct CartographyViewSettings {
     pub sheet_fixed_color: Color32,
     /// 3D contour draping blend: `0.0` = through atomic centers, `0.99` = 99% onto interface sheet.
     pub contour_sheet_blend: f32,
-    /// Which side's territories/labels paint on top of the other — a pure presentation choice,
-    /// independent of `InterfacePartition`'s actual chain-to-side assignment.
-    pub side_a_on_top: bool,
 }
 
 impl Default for CartographyViewSettings {
     fn default() -> Self {
-        let mut sheet = BoundaryLayerStyle::new(false);
+        let mut sheet = BoundaryLayerStyle::new(false, false);
         sheet.alpha = Tween::new(0.75);
         Self {
             camera: CameraState::default(),
@@ -323,7 +323,6 @@ impl Default for CartographyViewSettings {
             sheet_color: SheetColorMode::default(),
             sheet_fixed_color: Color32::from_rgb(148, 163, 184),
             contour_sheet_blend: 0.50,
-            side_a_on_top: true,
         }
     }
 }
@@ -373,16 +372,6 @@ impl CartographyViewSettings {
         self.territories.reset();
     }
 
-    /// Back-to-front paint order for side-layered geometry (territories, labels): the first
-    /// element is painted first (bottom), so the second one reads on top.
-    pub fn side_paint_order(&self) -> [InterfaceSide; 2] {
-        if self.side_a_on_top {
-            [InterfaceSide::SideB, InterfaceSide::SideA]
-        } else {
-            [InterfaceSide::SideA, InterfaceSide::SideB]
-        }
-    }
-
     /// Current displayed opacity for one side of the interface (`0` for unassigned).
     pub fn side_alpha(&self, side: InterfaceSide) -> f32 {
         match side {
@@ -390,23 +379,6 @@ impl CartographyViewSettings {
             InterfaceSide::SideB => self.side_b_alpha.value,
             InterfaceSide::None => 0.0,
         }
-    }
-
-    /// Smoothly cross-fades one side to full opacity and dims the other.
-    pub fn solo(&mut self, side: InterfaceSide) {
-        let (a, b) = match side {
-            InterfaceSide::SideA => (1.0, 0.05),
-            InterfaceSide::SideB => (0.05, 1.0),
-            InterfaceSide::None => return,
-        };
-        self.side_a_alpha.animate_to(a);
-        self.side_b_alpha.animate_to(b);
-    }
-
-    /// Smoothly restores both sides, keeping B slightly translucent so A reads as foreground.
-    pub fn show_both(&mut self) {
-        self.side_a_alpha.animate_to(1.0);
-        self.side_b_alpha.animate_to(0.85);
     }
 
     /// Advances all tweens in the Interface tab; returns `true` while any tween is moving.

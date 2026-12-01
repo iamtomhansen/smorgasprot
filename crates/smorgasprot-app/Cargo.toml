@@ -21,6 +21,7 @@ png = "0.18"
 ron = "0.8"
 # `std::time::Instant` panics on wasm32; this reads `performance.now()` there and is `std` natively.
 web-time = "1.1"
+ehttp = "0.7.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.31", features = ["persistence", "wgpu"] }

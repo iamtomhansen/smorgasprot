@@ -4,6 +4,7 @@
 use crate::action::LoadAction;
 use crate::console::Console;
 use crate::dataset::ViewerDataset;
+use crate::fetch::{FetchParams, PdbId};
 use crate::files::{FileKind, InputFile};
 use crate::jobs::{CancelToken, JobKind, JobOutput, JobQueue};
 use smorgasprot_core::{AnalysisParams, interface::InterfacePartition};
@@ -131,13 +132,22 @@ pub fn apply(
     ctx: &egui::Context,
     jobs: &mut JobQueue,
     analysis: &AnalysisParams,
+    fetch: &FetchParams,
     console: &mut Console,
 ) {
     match action {
         LoadAction::OpenDialog => open_dialog(ctx, jobs, analysis),
         LoadAction::FetchPdb(ids) => {
-            let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
-            console.info(format!("Fetching from the PDB is not available yet (requested {}).", ids.join(", ")));
+            let mut ids = ids.into_iter();
+            let Some(id) = ids.next() else { return };
+            let skipped: Vec<String> = ids.map(|id| id.to_string()).collect();
+            if !skipped.is_empty() {
+                console.warning(format!(
+                    "Fetching {id}; one structure can be open at a time, so {} was ignored.",
+                    skipped.join(", ")
+                ));
+            }
+            fetch_entry(ctx, jobs, id, fetch, analysis);
         }
         LoadAction::Files(files) => {
             // One structure is open at a time until the scene builder lands.
@@ -174,7 +184,7 @@ fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, analysis: &AnalysisPara
 }
 
 /// The browser's picker resolves asynchronously, so it runs as a job that delivers the chosen file
-/// (`JobOutput::Picked`) for loading. Some browsers never report a dismissed picker; the job's
+/// (`JobOutput::Received`) for loading. Some browsers never report a dismissed picker; the job's
 /// Cancel button covers that.
 #[cfg(target_arch = "wasm32")]
 fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisParams) {
@@ -189,7 +199,41 @@ fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisPar
                 Some(handle) => Some(InputFile::from_bytes(handle.file_name(), handle.read().await.into())),
                 None => None,
             };
-            completer.finish(Ok(JobOutput::Picked(file)));
+            completer.finish(Ok(JobOutput::Received { file, warning: None }));
+        });
+    });
+}
+
+/// Loads entry `id`: from a local copy when there is one (native), else downloaded by a job that
+/// delivers the file (`JobOutput::Received`) for loading, saving it first if asked.
+fn fetch_entry(ctx: &egui::Context, jobs: &mut JobQueue, id: PdbId, params: &FetchParams, analysis: &AnalysisParams) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = crate::fetch::local::find(params, &id) {
+        return spawn_file(ctx, jobs, InputFile::from_path(path.to_string_lossy()), analysis);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = analysis;
+
+    // A fetch is the first half of a load, so it replaces, and is replaced by, any other load.
+    jobs.cancel_kind(JobKind::Load);
+    jobs.cancel_kind(JobKind::Interface);
+    let server = params.server;
+    #[cfg(not(target_arch = "wasm32"))]
+    let save_params = params.save_downloads.then(|| params.clone());
+    let label = format!("Fetching {id} from {}…", server.site_name());
+    jobs.spawn_with(ctx, JobKind::Load, label, move |completer| {
+        ehttp::fetch(ehttp::Request::get(server.url(&id)), move |response| {
+            let result = server.read_response(&id, response).map(|bytes| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let warning = save_params
+                    .and_then(|params| crate::fetch::local::save(&params, &id, &bytes).err())
+                    .map(|e| format!("Loaded {id}, but didn't save it: {e}"));
+                #[cfg(target_arch = "wasm32")]
+                let warning = None;
+                let file = InputFile::from_bytes(format!("{id}.cif"), bytes);
+                JobOutput::Received { file: Some(file), warning }
+            });
+            completer.finish(result);
         });
     });
 }

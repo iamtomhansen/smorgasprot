@@ -65,7 +65,6 @@ pub fn atom_fill_color(
     lens: ColorLens,
     fixed_color: Color32,
     bfactor_mode: BFactorMode,
-    side_a_on_top: bool,
     params: &LensParams,
     palette: &Palette,
 ) -> Color32 {
@@ -77,15 +76,15 @@ pub fn atom_fill_color(
         ColorLens::Off => Color32::TRANSPARENT,
         ColorLens::Interactions => {
             let c = &palette.contacts;
-            // Priority: clash > salt bridge > H-bond > plain side color (top group primary, bottom lighter).
-            let top_side = if side_a_on_top { InterfaceSide::SideA } else { InterfaceSide::SideB };
+            // Priority: clash > salt bridge > H-bond > plain side color (Group A, drawn on top, primary;
+            // Group B lighter).
             if ScalarMetric::ClashSeverity.atom_raw(node) > params.clash_threshold_a {
                 c.clash
             } else if has_cross_interaction(node, EdgeKind::SaltBridge) {
                 c.salt_bridge
             } else if has_cross_interaction(node, EdgeKind::HBond) {
                 c.hbond
-            } else if node.side == top_side {
+            } else if node.side == InterfaceSide::SideA {
                 palette.sides.side(node.side)
             } else {
                 palette.sides.side_light(node.side)
@@ -172,7 +171,6 @@ pub fn atom_stroke_color(
     lens: NodeStrokeColorLens,
     fixed_color: Color32,
     bfactor_mode: BFactorMode,
-    side_a_on_top: bool,
     hovered: bool,
     params: &LensParams,
     palette: &Palette,
@@ -192,17 +190,17 @@ pub fn atom_stroke_color(
             }
         }
         NodeStrokeColorLens::Interactions => {
-            atom_fill_color(node, meta, ColorLens::Interactions, fixed_color, bfactor_mode, side_a_on_top, params, palette)
+            atom_fill_color(node, meta, ColorLens::Interactions, fixed_color, bfactor_mode, params, palette)
         }
         NodeStrokeColorLens::Chemistry => {
-            atom_fill_color(node, meta, ColorLens::AaChemistry, fixed_color, bfactor_mode, side_a_on_top, params, palette)
+            atom_fill_color(node, meta, ColorLens::AaChemistry, fixed_color, bfactor_mode, params, palette)
         }
         NodeStrokeColorLens::ModernCpk => {
-            atom_fill_color(node, meta, ColorLens::ModernCpk, fixed_color, bfactor_mode, side_a_on_top, params, palette)
+            atom_fill_color(node, meta, ColorLens::ModernCpk, fixed_color, bfactor_mode, params, palette)
         }
         NodeStrokeColorLens::InterfaceSide => palette.sides.side_dark(node.side),
         NodeStrokeColorLens::Bfactor => {
-            atom_fill_color(node, meta, ColorLens::Bfactor, fixed_color, bfactor_mode, side_a_on_top, params, palette)
+            atom_fill_color(node, meta, ColorLens::Bfactor, fixed_color, bfactor_mode, params, palette)
         }
     }
 }

@@ -13,7 +13,9 @@ pub use crate::style::{
     LabelValueChannel, NodeStrokeColorLens, ResidueNameStyle, ScalarMetric, TerritoryColorLens, TerritoryStrokeLens,
     VisualChannel,
 };
-pub use cartography::{AtomLayerStyle, CartographyViewSettings, EdgeLayerStyle, SheetColorMode, TerritoryLayerStyle};
+pub use cartography::{
+    AtomLayerStyle, CartographyViewSettings, EdgeLayerStyle, SIDE_PAINT_ORDER, SheetColorMode, TerritoryLayerStyle,
+};
 pub use garnish::{
     BallStickParams, BallStickRepStyle, CartoonParams, CartoonRepStyle, GarnishViewSettings, RibbonRepStyle,
     SphereRepStyle, SurfaceRepStyle,
@@ -98,6 +100,10 @@ pub struct UiState {
 pub struct Dialogs {
     /// Text typed into the Fetch from PDB dialog.
     pub fetch_pdb: Option<String>,
+    /// The quit confirmation is showing.
+    pub confirm_quit: bool,
+    /// The user confirmed quitting, so the window's close request goes through.
+    pub quit_confirmed: bool,
 }
 
 impl Default for UiState {

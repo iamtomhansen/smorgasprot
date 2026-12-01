@@ -3,6 +3,7 @@
 use crate::action::{Action, JobAction};
 use crate::console::Severity;
 use crate::dataset::ViewerDataset;
+use crate::icons::{Icon, IconButton};
 use crate::jobs::RunningJob;
 use crate::state::UiState;
 use crate::style::ChromePalette;
@@ -20,7 +21,8 @@ pub fn show(
     let chrome = state.palette.chrome.clone();
     let lifetime_s = state.view_params.status.lifetime_s;
     ui.horizontal(|ui| {
-        if ui.selectable_label(state.panels.console, "Console").on_hover_text("Show or hide the message console").clicked() {
+        let console_button = IconButton::new(Icon::Console, "Console").selected(state.panels.console);
+        if ui.add(console_button).on_hover_text("Show or hide the message console").clicked() {
             state.panels.console = !state.panels.console;
         }
         ui.separator();

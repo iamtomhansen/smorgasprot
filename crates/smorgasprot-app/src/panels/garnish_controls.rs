@@ -18,8 +18,7 @@ const SURFACE_REMESH_DEBOUNCE_S: f64 = 0.2;
 
 /// Renders the Garnish tab's side panel.
 pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
-    ui.heading("Molecular Garnish");
-    ui.weak("Styles calibrated here automatically apply in Slice mode.");
+    ui.heading("Presentation & styling");
     ui.checkbox(&mut state.garnish.sync_with_slice, "Sync with Slice")
         .on_hover_text("Apply Slice camera, explode offsets, and layer visibility/alphas in Garnish");
     ui.checkbox(&mut state.garnish.show_interface, "Show interface")

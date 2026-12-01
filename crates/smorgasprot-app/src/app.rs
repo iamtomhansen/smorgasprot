@@ -14,6 +14,7 @@ use crate::render::GpuSurfaceRenderer;
 use crate::state::{RenderingSettings, UiState};
 use crate::viewport;
 use crate::workspace::Workspace;
+use egui::panel::Side;
 use egui::{CentralPanel, Context, SidePanel, TopBottomPanel};
 
 /// Default width of the left controls panel (px).
@@ -70,7 +71,9 @@ impl SmorgasprotApp {
         match action {
             Action::Workspace(a) => self.workspace.apply(a, &mut self.state),
             Action::Interface(a) => self.workspace.build_interface(a, ctx, &mut self.jobs, &mut self.state.console),
-            Action::Load(a) => loader::apply(a, ctx, &mut self.jobs, &self.config.analysis, &mut self.state.console),
+            Action::Load(a) => {
+                loader::apply(a, ctx, &mut self.jobs, &self.config.analysis, &self.config.fetch, &mut self.state.console);
+            }
             Action::Export(a) => self.exporter.apply(a, ctx, &self.workspace, &mut self.state.console),
             Action::Config(a) => config::apply(a, &mut self.config, &mut self.config_watcher, &mut self.state),
             Action::Jobs(a) => self.jobs.apply(a, &mut self.state.console),
@@ -84,8 +87,14 @@ impl SmorgasprotApp {
             Ok(JobOutput::InterfaceBuilt { dataset, target, interface }) => {
                 self.workspace.finish_interface(dataset, target, *interface, &mut self.state);
             }
-            Ok(JobOutput::Picked(Some(file))) => self.apply(Action::Load(LoadAction::Files(vec![file])), ctx),
-            Ok(JobOutput::Picked(None)) => {}
+            Ok(JobOutput::Received { file, warning }) => {
+                if let Some(warning) = warning {
+                    self.state.console.warning(warning);
+                }
+                if let Some(file) = file {
+                    self.apply(Action::Load(LoadAction::Files(vec![file])), ctx);
+                }
+            }
             Err(e) => self.state.console.error(e),
         }
     }
@@ -150,25 +159,29 @@ impl eframe::App for SmorgasprotApp {
         }
 
         if let Some(ds) = self.workspace.active_mut() {
-            if self.state.panels.left_controls {
-                SidePanel::left("controls")
-                    .resizable(true)
-                    .default_width(LEFT_PANEL_WIDTH)
-                    .width_range(SIDE_PANEL_RANGE)
-                    .show(ctx, |ui| panels::controls(ui, ds, &mut self.state, &mut actions));
-            }
-            if self.state.panels.right_inspector {
-                SidePanel::right("inspector")
-                    .resizable(true)
-                    .default_width(RIGHT_PANEL_WIDTH)
-                    .width_range(SIDE_PANEL_RANGE)
-                    .show(ctx, |ui| panels::inspector(ui, ds, &mut self.state));
-            }
+            let controls = SidePanel::left("controls")
+                .resizable(true)
+                .default_width(LEFT_PANEL_WIDTH)
+                .width_range(SIDE_PANEL_RANGE);
+            panels::side_dock::show(ctx, controls, self.state.panels.left_controls, |ui| {
+                panels::controls(ui, ds, &mut self.state, &mut actions);
+            });
+            let inspector = SidePanel::right("inspector")
+                .resizable(true)
+                .default_width(RIGHT_PANEL_WIDTH)
+                .width_range(SIDE_PANEL_RANGE);
+            panels::side_dock::show(ctx, inspector, self.state.panels.right_inspector, |ui| {
+                panels::inspector(ui, ds, &mut self.state);
+            });
+            let viewport_rect = ctx.available_rect();
             let backend = self.config.rendering.backend;
             let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
             CentralPanel::default().show(ctx, |ui| {
                 self.exporter.viewport_rect = Some(ui.max_rect());
                 viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
+                let panels = &mut self.state.panels;
+                panels::side_dock::tab(ui, viewport_rect, Side::Left, "controls", &mut panels.left_controls);
+                panels::side_dock::tab(ui, viewport_rect, Side::Right, "inspector", &mut panels.right_inspector);
             });
         } else {
             let loading = self.jobs.is_busy();
@@ -198,6 +211,12 @@ impl eframe::App for SmorgasprotApp {
             panels::console::show(ctx, &mut self.state);
         }
         panels::fetch_dialog::show(ctx, &mut self.state, &mut actions);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(label) = self.jobs.blocking_label() {
+            panels::busy_overlay::show(ctx, label);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        panels::quit_dialog::show(ctx, &mut self.state);
         panels::drop_overlay::show(ctx, &self.state);
 
         for action in actions {

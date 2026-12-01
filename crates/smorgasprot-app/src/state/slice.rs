@@ -22,30 +22,25 @@ pub struct BoundaryLayerStyle {
     pub visible: bool,
     pub alpha: Tween,
     pub presentation: PresentationStyle<()>,
+    /// This layer's defaults, which Reset restores and the modified marker compares against.
+    pub baseline: PresentationStyle<()>,
 }
 
 impl Default for BoundaryLayerStyle {
     fn default() -> Self {
-        Self::new(false)
+        Self::new(false, false)
     }
 }
 
 impl BoundaryLayerStyle {
-    pub fn new(visible: bool) -> Self {
-        Self {
-            visible,
-            alpha: Tween::new(0.85),
-            presentation: Self::default_presentation(),
-        }
-    }
-
-    pub fn default_presentation() -> PresentationStyle<()> {
-        PresentationStyle {
+    pub fn new(visible: bool, wireframe: bool) -> Self {
+        let baseline = PresentationStyle {
             shading: MeshShading::Unlit,
             culling: SurfaceCulling::None,
-            wireframe: WireframeStyle { enabled: true, width_px: 1.2 },
+            wireframe: WireframeStyle { enabled: wireframe, width_px: 1.2 },
             ..PresentationStyle::default()
-        }
+        };
+        Self { visible, alpha: Tween::new(0.85), presentation: baseline, baseline }
     }
 }
 
@@ -67,6 +62,8 @@ pub struct SliceViewSettings {
     pub contact_envelope: BoundaryLayerStyle,
     pub negative_space: BoundaryLayerStyle,
     pub cavities: BoundaryLayerStyle,
+    /// Draw chains outside the active interface's two groups.
+    pub show_non_interface_chains: bool,
     pub interface_spheres_visible: bool,
     pub interface_spheres_alpha: Tween,
     pub interface_spheres: SphereRepStyle,
@@ -90,10 +87,12 @@ impl Default for SliceViewSettings {
             ball_stick_alpha: Tween::new(1.0),
             show_spheres: false,
             spheres_alpha: Tween::new(0.90),
-            interface_sheet: BoundaryLayerStyle::new(true),
-            contact_envelope: BoundaryLayerStyle::new(false),
-            negative_space: BoundaryLayerStyle::new(false),
-            cavities: BoundaryLayerStyle::new(false),
+            interface_sheet: BoundaryLayerStyle::new(true, false),
+            // The envelope's two overlapping shells read better as wireframe.
+            contact_envelope: BoundaryLayerStyle::new(false, true),
+            negative_space: BoundaryLayerStyle::new(false, false),
+            cavities: BoundaryLayerStyle::new(false, false),
+            show_non_interface_chains: true,
             interface_spheres_visible: false,
             interface_spheres_alpha: Tween::new(0.90),
             interface_spheres: SphereRepStyle::default(),

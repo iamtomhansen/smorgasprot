@@ -144,6 +144,7 @@ pub struct ViewParams {
     pub explode: ExplodeParams,
     pub morph: MorphParams,
     pub grid: GridParams,
+    pub overlays: OverlayParams,
     pub viewport_bg: Color32,
     pub dark_viewport_bg: Color32,
     pub grid_color: Color32,
@@ -161,6 +162,7 @@ impl Default for ViewParams {
             explode: ExplodeParams::default(),
             morph: MorphParams::default(),
             grid: GridParams::default(),
+            overlays: OverlayParams::default(),
             viewport_bg: default_viewport_bg(),
             dark_viewport_bg: default_dark_viewport_bg(),
             grid_color: default_grid_color(),
@@ -176,11 +178,12 @@ impl Default for ViewParams {
 
 impl ViewParams {
     /// All groups in display order, for generic editors.
-    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 9] {
+    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 10] {
         [
             &mut self.explode,
             &mut self.morph,
             &mut self.grid,
+            &mut self.overlays,
             &mut self.opacity,
             &mut self.atom_draw,
             &mut self.lenses,
@@ -216,12 +219,36 @@ param_group! {
 param_group! {
     /// Dimensions and appearance of the tangent-plane reference grid.
     pub struct GridParams("grid", "Reference Grid") {
+        /// Draw the tangent-plane reference grid.
+        show: bool = true, "Show grid";
         /// Half-width of the tangent-plane reference grid (Å).
         grid_extent_a: f32 = 40.0, 0.0..=200.0, "Reference grid extent", "Å";
         /// Reference grid spacing (Å).
         grid_step_a: f32 = 5.0, 1.0..=50.0, "Reference grid spacing", "Å";
         /// Opacity of the tangent-plane reference grid (`0` hides the grid).
         alpha: f32 = 0.28, 0.0..=1.0, "Reference grid alpha", "";
+    }
+}
+
+impl GridParams {
+    /// Spacing (Å) between grid lines, floored so the grid never gets absurdly dense.
+    pub fn step_a(&self) -> f32 {
+        self.grid_step_a.max(0.5)
+    }
+
+    /// Whether the grid draws at all: shown, and neither invisible nor empty.
+    pub fn visible(&self) -> bool {
+        self.show && self.alpha > 0.004 && self.grid_extent_a > 0.0
+    }
+}
+
+param_group! {
+    /// On-screen aids drawn over the viewport.
+    pub struct OverlayParams("overlays", "Viewport Overlays") {
+        /// Draw the orientation gizmo (axes and roll ring) in the corner.
+        show_orientation: bool = true, "Show orientation";
+        /// Draw the scale reference: a 1 Å² square in Sandwich, a one-grid-step bar elsewhere.
+        show_scale_bar: bool = true, "Show scale bar";
     }
 }
 
@@ -299,7 +326,7 @@ param_group! {
         /// Zoom after a camera reset (px per Å).
         default_zoom: f32 = 14.5, 1.0..=100.0, "Default zoom", "px/Å";
         /// Smallest allowed zoom (px per Å).
-        min_zoom: f32 = 4.0, 0.5..=50.0, "Min zoom", "px/Å";
+        min_zoom: f32 = 1.0, 0.25..=50.0, "Min zoom", "px/Å";
         /// Largest allowed zoom (px per Å).
         max_zoom: f32 = 75.0, 10.0..=500.0, "Max zoom", "px/Å";
         /// Pointer distance for hovering an atom (px).

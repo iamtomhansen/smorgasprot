@@ -9,6 +9,7 @@ mod draw_list;
 mod gizmo;
 mod grid;
 mod plane_space;
+mod scale_bar;
 
 use crate::dataset::ViewerDataset;
 use crate::render::GpuSurfaceRenderer;
@@ -28,10 +29,13 @@ pub fn show(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, state.palette.chrome.viewport_bg);
 
-    let pointer = response.hover_pos();
+    // A hidden gizmo takes no input either.
+    let show_gizmo = state.view_params.overlays.show_orientation;
+    let pointer = response.hover_pos().filter(|_| show_gizmo);
     let over_gizmo = pointer.is_some_and(|p| gizmo::contains(rect, p));
     let over_roll_ring = pointer.is_some_and(|p| gizmo::is_over_roll_ring(rect, p));
     let gizmo_cap = pointer.and_then(|p| gizmo::hit_test(rect, state.active_camera(), p));
+    let pointer = response.hover_pos();
 
     // Gizmo roll ring or caps take precedence over main orbit navigation
     if response.dragged_by(PointerButton::Primary) && over_roll_ring {
@@ -81,10 +85,22 @@ pub fn show(
         }
     }
 
-    gizmo::paint(&painter, rect, state.active_camera(), gizmo_cap, over_roll_ring, &state.palette.gizmo, &state.palette.chrome);
+    if show_gizmo {
+        gizmo::paint(&painter, rect, state.active_camera(), gizmo_cap, over_roll_ring, &state.palette.gizmo, &state.palette.chrome);
+    }
+    // Right-click without dragging (right-drag pans).
+    response.context_menu(|ui| context_menu(ui, state));
     if gizmo_cap.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     } else if over_roll_ring {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
+}
+
+/// The viewport's right-click menu: overlay toggles. Picking structure components will join it.
+fn context_menu(ui: &mut Ui, state: &mut UiState) {
+    let view = &mut state.view_params;
+    ui.checkbox(&mut view.grid.show, "Show grid");
+    ui.checkbox(&mut view.overlays.show_orientation, "Show orientation");
+    ui.checkbox(&mut view.overlays.show_scale_bar, "Show scale bar");
 }

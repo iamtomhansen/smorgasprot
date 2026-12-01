@@ -7,7 +7,7 @@ use super::widgets::{
     sphere_popovers, tween_presets, tween_slider,
 };
 use crate::dataset::ViewerDataset;
-use crate::state::{BoundaryLayerStyle, PresentationCaps, UiState, WorkspaceTab};
+use crate::state::{BoundaryLayerStyle, PresentationCaps, UiState};
 use crate::style::InterfaceSidePalette;
 use egui::{Color32, RichText, ScrollArea, Ui};
 use crate::action::Action;
@@ -19,12 +19,17 @@ const INTERFACE_MESH_REMESH_DEBOUNCE_S: f64 = 0.2;
 
 /// Renders the Slice tab's side panel.
 pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &mut Vec<Action>) {
-    ui.heading("Interface Slicing");
+    ui.heading("Interface slicing");
     ui.add_space(4.0);
 
     let danger_color = state.palette.chrome.error;
     section(ui, "Active interface", |ui| {
-        active_interface_section(ui, ds, &state.palette.sides, danger_color, actions);
+        interface_manager(ui, ds, &state.palette.sides, danger_color, actions);
+        ui.add_enabled(
+            ds.active_interface().is_some(),
+            egui::Checkbox::new(&mut state.slice.show_non_interface_chains, "Show non-interface chains"),
+        )
+        .on_hover_text("Draw chains that belong to neither group of the active interface");
     });
 
     // Display-only rename and color customization; does not affect chain assignment.
@@ -68,18 +73,8 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &
     });
 
     let void_color = state.palette.sides.void;
-    let mut open_garnish = false;
     let s = &mut state.slice;
     section(ui, "2. Complex display", |ui| {
-        ui.horizontal(|ui| {
-            ui.weak("Inherits styles from Garnish.");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Edit in Garnish ->").clicked() {
-                    open_garnish = true;
-                }
-            });
-        });
-
         ui.checkbox(&mut s.show_surface, RichText::new("Surface mesh").strong());
         if s.show_surface {
             slider(ui, "Alpha:", &mut s.surface_alpha, UNIT_RANGE);
@@ -135,9 +130,9 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &
         boundary_layer_row(
             ui,
             &mut s.contact_envelope,
-            "Midpoint contact envelope",
+            "Surface envelope",
             "cx_envelope_pres",
-            "Contact envelope presentation",
+            "Surface envelope presentation",
             false,
             |_| {},
             || {},
@@ -227,10 +222,6 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &
             tween_presets(ui, &mut s.explode, &[("Closed", 0.0), ("Half", 0.5), ("Exploded", 1.0)]);
         });
     });
-
-    if open_garnish {
-        state.switch_tab(WorkspaceTab::Garnish);
-    }
 }
 
 /// Stateful monitoring for short term UI interactions in the 'Complex' workspace.
@@ -256,7 +247,8 @@ fn interface_display_name(ds: &ViewerDataset, idx: usize) -> String {
     }
 }
 
-fn active_interface_section(
+/// A set of controls to create, select, edit, and remove interfaces for the active dataset.
+fn interface_manager(
     ui: &mut Ui,
     ds: &mut ViewerDataset,
     sides: &InterfaceSidePalette,
@@ -490,7 +482,7 @@ fn boundary_layer_row(
                     id_salt,
                     popover_title,
                     &mut layer.presentation,
-                    &BoundaryLayerStyle::default_presentation(),
+                    &layer.baseline,
                     PresentationCaps {
                         shading: true,
                         culling: true,

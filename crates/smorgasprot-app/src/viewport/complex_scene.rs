@@ -6,6 +6,7 @@ use super::cartoon_mesh::{DsspResidueSample, build_dssp_cartoon_mesh};
 use super::draw_list::DrawList;
 use super::grid;
 use super::plane_space::{PlaneFrame, explode_offset};
+use super::scale_bar::{self, ScaleMark};
 use crate::camera::CameraState;
 use crate::dataset::ViewerDataset;
 use crate::render::{GpuDiscDraw, GpuLineDraw, GpuMeshDraw, GpuMeshKey, GpuSurfaceRenderer};
@@ -40,6 +41,8 @@ struct SceneInputs<'a> {
     ribbon_gate: LayerAlpha,
     cartoon_gate: LayerAlpha,
     ball_stick_gate: LayerAlpha,
+    /// Whether chains outside the active interface's groups are drawn.
+    show_non_interface_chains: bool,
     complex_spheres_gate: LayerAlpha,
     surface: &'a SurfaceRepStyle,
     ribbon: &'a RibbonRepStyle,
@@ -66,6 +69,7 @@ pub fn paint(
         explode_val: cx.explode.value,
         complex_explode_val: cx.complex_explode.value,
         bfactor_mode: g.bfactor_mode,
+        show_non_interface_chains: cx.show_non_interface_chains,
         surfaces_gate: LayerAlpha { visible: cx.show_surface, master: cx.surface_alpha.value },
         ribbon_gate: LayerAlpha { visible: cx.show_ribbon, master: cx.ribbon_alpha.value },
         cartoon_gate: LayerAlpha { visible: cx.show_cartoon, master: cx.cartoon_alpha.value },
@@ -148,6 +152,8 @@ pub fn paint_garnish(
         ribbon_gate,
         cartoon_gate,
         ball_stick_gate,
+        // Garnish follows Slice's chain filter only while synced to it.
+        show_non_interface_chains: !g.sync_with_slice || cx.show_non_interface_chains,
         complex_spheres_gate,
         surface: &g.surface,
         ribbon: &g.ribbon,
@@ -194,6 +200,7 @@ fn paint_scene(
         bfactor_mode: inputs.bfactor_mode,
         pal: &state.palette,
         rect,
+        hide_unassigned: !inputs.show_non_interface_chains && iface.is_some(),
     };
     let min_alpha = opacity.min_draw_alpha;
 
@@ -280,6 +287,11 @@ fn paint_scene(
         }
         list.paint(painter);
     }
+
+    if state.view_params.overlays.show_scale_bar {
+        let mark = ScaleMark::Length(view.grid.step_a());
+        scale_bar::paint(painter, rect, view.camera.zoom, mark, view.pal.chrome.ink);
+    }
 }
 
 /// Per-frame world → screen pipeline and parameterized styling context shared by every layer.
@@ -297,6 +309,8 @@ struct View<'a> {
     bfactor_mode: BFactorMode,
     pal: &'a Palette,
     rect: Rect,
+    /// Chains in neither group of the active interface are skipped.
+    hide_unassigned: bool,
 }
 
 impl View<'_> {
@@ -304,8 +318,12 @@ impl View<'_> {
         self.camera.project(self.frame.to_local(world) + offset, self.rect)
     }
 
-    fn chain_alpha(&self, _side: InterfaceSide, base_alpha: f32, _lens: ChainColorLens) -> f32 {
-        base_alpha
+    fn chain_alpha(&self, side: InterfaceSide, base_alpha: f32, _lens: ChainColorLens) -> f32 {
+        if self.chain_shown(side) { base_alpha } else { 0.0 }
+    }
+
+    fn chain_shown(&self, side: InterfaceSide) -> bool {
+        !(self.hide_unassigned && side == InterfaceSide::None)
     }
 }
 
@@ -430,7 +448,6 @@ fn for_each_sphere(
             fill_lens,
             rep.fill.fixed,
             view.bfactor_mode,
-            true,
             view.lenses,
             view.pal,
         );
@@ -449,7 +466,6 @@ fn for_each_sphere(
                 stroke_color_lens,
                 rep.stroke_color.fixed,
                 view.bfactor_mode,
-                true,
                 false,
                 view.lenses,
                 view.pal,
@@ -481,6 +497,9 @@ fn for_each_sphere(
             let chain_idx = atom.chain_idx.0 as usize;
             let Some(ch) = ds.chains.get(chain_idx) else { continue };
             let side = ds.chain_side(&ch.chain_id);
+            if !view.chain_shown(side) {
+                continue;
+            }
             let offset = chain_total_offset(view, side, ch.draw_explode_offset);
             let radius_scale = sizing::complex_atom_scale(size_mode, rep.radius.fixed, atom, None, view.bfactor_mode, view.lenses);
             let radius_px = (atom.vdw_radius_a * view.camera.zoom * view.atom_draw.complex_sphere_radius_per_zoom * radius_scale)
@@ -575,6 +594,7 @@ fn spheres_color_sig(view: &View, ds: &ViewerDataset, rep: &SphereRepStyle, inte
     mix(&mut h, rep.radius.fixed.to_bits() as u64);
     mix(&mut h, view.bfactor_mode as u64);
     mix(&mut h, view.atom_draw.complex_sphere_radius_per_zoom.to_bits() as u64);
+    mix(&mut h, view.hide_unassigned as u64);
     h
 }
 
@@ -938,7 +958,7 @@ fn paint_gpu_scene(
     let mut line_draws = Vec::new();
     let mut disc_draws = Vec::new();
 
-    if view.grid.alpha > 0.004 && view.grid.grid_extent_a > 0.0 {
+    if view.grid.visible() {
         grid::for_each_segment(view.grid, |a, b| {
             line_draws.push(GpuLineDraw {
                 a,
@@ -1001,6 +1021,7 @@ fn paint_gpu_scene(
             view.atom_draw,
             view.lenses,
             view.pal,
+            |ci| view.chain_shown(ds.chains.get(ci).map_or(InterfaceSide::None, |ch| ds.chain_side(&ch.chain_id))),
             |ci, world_pos| {
                 let (side, exp) = ds
                     .chains
