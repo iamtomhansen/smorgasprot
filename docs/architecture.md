@@ -10,25 +10,41 @@ smorgasprot/
 ├── viewer.html, js/          Legacy JS viewer (frozen; superseded by export/template.html)
 └── crates/
     ├── smorgasprot-core/src/
-    │   ├── model.rs              Index newtypes, ComplexStructure, ChainRecord, ResidueRecord, AtomRecord, SurfaceMesh, Bond/BondKind
-    │   ├── params.rs             AnalysisParams + param_group! macro (every tunable, with docs and ranges)
-    │   ├── ingest.rs             PDB/mmCIF bytes (optionally gzipped) → ComplexStructure; decompresses and decodes once, shared by pdbtbx and dssp's file records
+    │   ├── params.rs             AnalysisParams + param_group!/param_choice! macros (every tunable, with docs and ranges)
+    │   ├── structure.rs          A loaded molecular structure and everything intrinsic to it
+    │   ├── structure/
+    │   │   ├── model.rs          Index newtypes, Structure, ChainRecord, ResidueRecord, AtomRecord, Bond/BondKind, SecStruct
+    │   │   ├── ingest.rs         PDB/mmCIF bytes (optionally gzipped) → Structure; decodes once, shared by pdbtbx and dssp's file records
+    │   │   ├── dssp.rs           Secondary structure: DSSP 4.6 (Kabsch–Sander) or file records, per DsspParams
+    │   │   ├── torsions.rs       Backbone φ/ψ/ω
+    │   │   └── rotamers.rs       Stub
+    │   ├── geometry.rs           Pure 2D/3D math, no molecular types beyond indices
+    │   ├── geometry/
+    │   │   ├── angles.rs         Bond and dihedral angles
+    │   │   ├── spatial_grid.rs   2D/3D uniform hash grids
+    │   │   ├── grid.rs           Regular 2D/3D sampling grids for scalar fields
+    │   │   ├── surface_nets.rs   Dual surface nets: 2D contour loops and 3D meshes
+    │   │   ├── power_diagram.rs  Power diagrams with radii fitted to target areas (damped Newton)
+    │   │   └── polygon.rs        Clipping, simplification, conforming edge splits, signed area
     │   ├── amino_acids.rs        Residue/element classification, vdW radii
-    │   ├── dssp.rs               Secondary structure (file records, else DSSP)
-    │   ├── bonds.rs              Covalent bond detection (geometric + explicit SSBOND records)
-    │   ├── spatial.rs            Uniform voxel hash grid
+    │   ├── contacts.rs           Atom–atom connectivity and EdgeKind
+    │   ├── contacts/             Covalent bonds (templates, geometric, disulfides, isopeptides) and noncovalent criteria (H-bonds, salt bridges, vdW clashes, coordination)
     │   ├── sasa.rs               Shrake-Rupley ΔSASA, interface inclusion
-    │   ├── physics.rs            Clashes, H-bonds, salt bridges, aliphatic packing, interface graph
-    │   ├── selection.rs          AtomSelection algebra (predicates, combinators, and ComplexStructure queries)
+    │   ├── physics.rs            Interface graph extraction, aliphatic packing
+    │   ├── selection.rs          AtomSelection algebra (predicates, combinators, and Structure queries)
+    │   ├── isosurface.rs         SurfaceMesh, atom-tagged surface-net extraction, mesh volume/area
     │   ├── interface.rs          Submodule declarations and re-exports for interface cartography & geometry
     │   ├── interface/
     │   │   ├── definition.rs     InterfaceSide, InterfaceCriterion, InterfacePartition
     │   │   ├── model.rs          InterfaceMap, ProjectionPlane, ResidueTerritory, AtomNode, InterfaceEdge, InterfaceGeometry
-    │   │   ├── flatten.rs        Projection plane (SVD), 2D relaxation → build_interface_map
-    │   │   ├── contour.rs        Residue territory contours (area-fitted power diagram, 2D surface nets)
-    │   │   └── geometry.rs       SDF sheet, contact envelope, sub-solvent voids + volume
+    │   │   ├── projection2d.rs   Projection plane (SVD), 2D relaxation (optional Dorling spacing) → build_interface_map
+    │   │   ├── contour.rs        Residue territory contours (area-fitted power diagram, 2D surface nets), auto SASA scale
+    │   │   ├── uv_mesh.rs        Interface sheet mesh
+    │   │   ├── envelope.rs       Contact envelope, shape complementarity
+    │   │   ├── negative_mesh.rs  Sub-solvent voids + volume
+    │   │   └── cavities.rs       Probe-accessible cavities and channels
     │   ├── surface.rs            Per-chain molecular surface (surface nets on a smooth-union SDF)
-    │   └── rotamers.rs, minimize.rs  Phase 5 stubs
+    │   └── minimize.rs, chemistry.rs  Stubs
     └── smorgasprot-app/src/
         ├── main.rs               Native CLI: load, then GUI / --export-html / --serve
         ├── lib.rs                Module map and layering
@@ -53,7 +69,7 @@ smorgasprot/
 Modules use the `foo.rs` + `foo/` layout (no `mod.rs`).
 
 There is deliberately **one** type for "a loaded structure": `dataset::ViewerDataset`. It
-owns the source `ComplexStructure`, every computed `InterfaceViewData`, and the
+owns the source `Structure`, every computed `InterfaceViewData`, and the
 analysis params that produced them. Editing chain-to-group membership goes through
 `InterfacePartition` (via `ViewerDataset::add_interface`/`replace_interface`/`remove_interface`), not a separate
 draft/commit pair.
@@ -62,7 +78,7 @@ draft/commit pair.
 
 ```mermaid
 flowchart LR
-    path["InputFile (path or bytes)"] --> parse["ingest::load_complex_from_bytes"]
+    path["InputFile (path or bytes)"] --> parse["structure::load_structure_from_bytes"]
     part["InterfacePartition (Group A / B chains)"]
     parse --> map["flatten::build_interface_map"]
     part --> map
@@ -93,16 +109,16 @@ the job's label instead of the usual message/dataset summary. Startup (`main.rs`
 not go through this path; it still loads the CLI file or bundled examples synchronously
 before the window opens.
 
-## Core data model (`model.rs`)
+## Core data model (`structure/model.rs`, `interface/model.rs`)
 
 | Type | Role |
 | --- | --- |
-| `ComplexStructure` | All chains, residues, heavy atoms in file order. Group names and chain lists; `role: InterfaceSide` on residues and atoms. |
+| `Structure` | All chains, residues, heavy atoms in file order, the covalent bond graph, and per-residue secondary structure and torsions. Interface sides are not stored here; `InterfacePartition` assigns them. |
 | `InterfaceSide` | `SideA`, `SideB`, `None` (unassigned chains: rendered slate, excluded from the map). |
 | `InterfaceMap` | Pure topology plus cartography: `plane`, `territories`, `nodes` (`AtomNode`), `edges` (`InterfaceEdge`). Drives the Interface tab. |
 | `InterfaceGeometry` | Derived visual meshes kept out of the map: `sheet_mesh`, `envelope_mesh`, `negative_mesh`, `void_volume_a3`. |
 | `SurfaceMesh` | Vertices, normals, triangles, and `nearest_atom` per vertex (O(1) interface highlighting). |
-| Index newtypes | `GlobalAtomIdx`, `GlobalResidueIdx`, `ChainIdx`, `AtomNodeIdx`, `TerritoryIdx` (dense `u32`). |
+| Index newtypes | `AtomIdx`, `ResidueIdx`, `ChainIdx`, `AtomNodeIdx`, `TerritoryIdx` (dense `u32`). |
 
 `AtomNode.b_factor` holds the crystallographic B-factor or AlphaFold pLDDT; the UI chooses the interpretation.
 

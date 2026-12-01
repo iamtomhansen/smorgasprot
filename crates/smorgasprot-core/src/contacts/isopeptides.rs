@@ -22,4 +22,4 @@
 //!
 //! ## TODO
 //! - Implement `IsopeptideParams` and `detect_isopeptides` (distance + $sp^2$ planarity check)
-//!   and integrate with `covalent::detect_bonds`.
+//!   and integrate with `covalent::compute_bonds_geometric`.

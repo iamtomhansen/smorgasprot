@@ -131,7 +131,7 @@ pub fn load_files(files: Vec<InputFile>, params: &AnalysisParams) -> Result<Vec<
 /// loads the structure as a bare 3D complex with zero interfaces.
 pub fn load(spec: &DatasetSpec, params: &AnalysisParams) -> Result<Loaded, String> {
     let bytes = spec.file.read()?;
-    let complex = load_structure_from_bytes(&spec.file.name, &bytes)
+    let complex = load_structure_from_bytes(&spec.file.name, &bytes, &params.dssp)
         .map_err(|e| format!("Failed to load {}: {e}", spec.file.display_name()))?;
     let partitions = if spec.group_a_chains.is_empty() || spec.group_b_chains.is_empty() {
         Vec::new()

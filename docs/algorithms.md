@@ -51,7 +51,7 @@ Given the user's current chain assignment into **Group A** ($\mathcal{S}_A$) and
    $$\Delta\text{SASA}_i > 0.15\text{ \AA}^2 \quad \text{or} \quad \min_{j \in \text{opposite}} \|\mathbf{p}_i - \mathbf{p}_j\|_2 \le 4.5\text{ \AA}$$
    The Slice tab's interface builder (New / Edit) edits the chain groups and criteria of one interface.
 
-### Covalent Bond Detection & Edge Classification (`bonds.rs`, `physics.rs`)
+### Covalent Bond Detection & Edge Classification (`contacts/covalent.rs`, `physics.rs`)
 Before classifying a first-shell atom pair as a clash, salt bridge, hydrogen bond, or generic
 van der Waals contact, the engine first checks whether the pair is actually covalently bonded —
 this matters because some real covalent bonds (disulfides especially) sit well inside the

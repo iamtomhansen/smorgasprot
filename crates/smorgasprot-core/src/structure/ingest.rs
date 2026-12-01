@@ -21,7 +21,7 @@ use glam::Vec3;
 
 use crate::amino_acids::{ElementExt, ResidueKind};
 use crate::contacts::covalent::{BondParams, compute_bonds_geometric};
-use crate::structure::dssp::{SecStructMode, assign_secondary_structure};
+use crate::structure::dssp::{DsspParams, assign_secondary_structure};
 use crate::structure::torsions::assign_backbone_torsions;
 use crate::structure::{
     AtomIdx, AtomRecord, BackboneTorsions, Bond, BondKind, BondOrder, ChainIdx, ChainName,
@@ -59,18 +59,18 @@ impl StructureFormat {
 }
 
 /// Loads all chains from a `.pdb` or `.cif` file (optionally gzipped) into a [`Structure`].
-pub fn load_structure(path: impl AsRef<Path>) -> Result<Structure, String> {
+pub fn load_structure(path: impl AsRef<Path>, dssp: &DsspParams) -> Result<Structure, String> {
     let path = path.as_ref();
     let bytes =
         std::fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    load_structure_from_bytes(name, &bytes)
+    load_structure_from_bytes(name, &bytes, dssp)
 }
 
 /// Loads all chains from an in-memory `.pdb`/`.cif` structure (optionally gzipped), classifying
 /// canonical amino acids, modified residues, coordinating metal ions, and ligands via
 /// [`ResidueKind`]. `name` is the file name: it selects the format and names the structure.
-pub fn load_structure_from_bytes(name: &str, bytes: &[u8]) -> Result<Structure, String> {
+pub fn load_structure_from_bytes(name: &str, bytes: &[u8], dssp: &DsspParams) -> Result<Structure, String> {
     // 1. Decompress once (by content, since browsers may already have inflated a `.gz` download)
     //    and decode; pdbtbx and the secondary-structure records both read this same text.
     let format = StructureFormat::from_file_name(name).ok_or_else(|| {
@@ -94,11 +94,7 @@ pub fn load_structure_from_bytes(name: &str, bytes: &[u8]) -> Result<Structure, 
 
     // 4. Derived per-residue annotations (torsions read the bond graph).
     assign_backbone_torsions(&mut structure);
-    assign_secondary_structure(
-        &mut structure,
-        Some((&text, format)),
-        SecStructMode::FromFileOrComputeDssp,
-    );
+    assign_secondary_structure(&mut structure, Some((&text, format)), dssp.mode);
 
     Ok(structure)
 }
@@ -321,8 +317,9 @@ mod tests {
         encoder.write_all(&plain).unwrap();
         let gz = encoder.finish().unwrap();
 
-        let a = load_structure_from_bytes("7JVB.cif", &plain).unwrap();
-        let b = load_structure_from_bytes("7JVB.cif.gz", &gz).unwrap();
+        let dssp = DsspParams { mode: crate::structure::SecStructMode::FromFileOrComputeDssp };
+        let a = load_structure_from_bytes("7JVB.cif", &plain, &dssp).unwrap();
+        let b = load_structure_from_bytes("7JVB.cif.gz", &gz, &dssp).unwrap();
         assert_eq!(a.name, b.name);
         assert_eq!(a.atoms.len(), b.atoms.len());
         assert_eq!(a.bonds.len(), b.bonds.len());

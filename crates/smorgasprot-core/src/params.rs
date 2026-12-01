@@ -13,6 +13,7 @@ pub use crate::interface::uv_mesh::InterfaceMeshParams;
 pub use crate::interface::GeometryParams;
 pub use crate::physics::ContactParams;
 pub use crate::sasa::SasaParams;
+pub use crate::structure::DsspParams;
 pub use crate::surface::SurfaceParams;
 
 /// Default value of a parameter, matching its scalar type.
@@ -468,10 +469,12 @@ macro_rules! param_choice {
     };
 }
 
-/// Every tunable used by `build_interface_map`, surface meshing, and interface geometry.
+/// Every tunable used by structure loading, `build_interface_map`, surface meshing, and interface
+/// geometry.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct AnalysisParams {
+    pub dssp: DsspParams,
     pub sasa: SasaParams,
     pub contacts: ContactParams,
     pub relax: RelaxParams,
@@ -484,8 +487,9 @@ pub struct AnalysisParams {
 
 impl AnalysisParams {
     /// All groups in pipeline order, for generic editors.
-    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 8] {
+    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 9] {
         [
+            &mut self.dssp,
             &mut self.sasa,
             &mut self.contacts,
             &mut self.relax,

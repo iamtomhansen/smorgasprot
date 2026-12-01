@@ -22,6 +22,9 @@
 //!   recognition of hydrogen-bonded and geometrical features.
 //!   https://doi.org/10.1002/bip.360221211
 //! - DSSP 4.6: https://github.com/PDB-REDO/dssp/
+//! 
+//! ## TODO
+//! - Fully port DSSP 4.6 including PPII, turns, bends, etc.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -31,6 +34,15 @@ use glam::Vec3;
 use crate::geometry::SpatialGrid3D;
 use crate::structure::ingest::StructureFormat;
 use crate::structure::{HelixType, ResidueIdx, SecStruct, Structure};
+
+crate::param_group! {
+    /// Secondary structure assignment at load time.
+    #[desc = "Controls whether secondary structure is computed from 3D coordinates (DSSP) or read from the file's HELIX/SHEET records."]
+    pub struct DsspParams("dssp", "Secondary structure") {
+        /// Where per-residue secondary structure comes from.
+        mode: SecStructMode = SecStructMode::ComputeDssp, "Secondary structure source";
+    }
+}
 
 /// Kabsch–Sander electrostatic coupling `q₁·q₂·f` = −332 × 0.42 × 0.2 (kcal·Å/mol).
 const COUPLING_CONSTANT: f32 = -27.888;
@@ -45,19 +57,17 @@ const MAX_CA_DISTANCE_A: f32 = 9.0;
 /// Consecutive residues with C(i−1)–N(i) farther apart than this are a chain break (Å).
 const MAX_PEPTIDE_BOND_A: f32 = 2.5;
 
-/// Controls whether secondary structure is read from PDB/mmCIF header records or computed from
-/// 3D coordinates.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum SecStructMode {
-    /// Only use explicit `_struct_conf` / `_struct_sheet_range` (mmCIF) or `HELIX` / `SHEET` (PDB)
-    /// records; leaves residues as `Loop` if none are present.
-    FromFile,
-    /// Fall back to coordinate-based DSSP if the file does not assign secondary structure
-    /// (e.g. de novo models).
-    FromFileOrComputeDssp,
-    /// Force compute secondary structure from 3D coordinates (Kabsch & Sander, 1983 DSSP).
-    #[default]
-    ComputeDssp,
+crate::param_choice! {
+    /// Where per-residue secondary structure comes from.
+    pub enum SecStructMode {
+        /// Compute from 3D coordinates (Kabsch & Sander, 1983 DSSP), ignoring file records.
+        ComputeDssp("compute_dssp", "Compute (DSSP)"),
+        /// Use `_struct_conf` / `_struct_sheet_range` (mmCIF) or `HELIX` / `SHEET` (PDB) records,
+        /// falling back to DSSP when the file has none (e.g. de novo models).
+        FromFileOrComputeDssp("from_file_or_compute_dssp", "File records, else compute"),
+        /// Use file records only; residues stay `Loop` if there are none.
+        FromFile("from_file", "File records only"),
+    }
 }
 
 /// Assigns [`SecStruct`] to all polypeptide residues; `source` is the structure file's decoded
@@ -628,7 +638,8 @@ mod tests {
 
     #[test]
     fn test_file_header_and_computed_dssp() {
-        let mut c_7jvb = load_structure("../../examples/7JVB.cif").unwrap();
+        let file_first = DsspParams { mode: SecStructMode::FromFileOrComputeDssp };
+        let mut c_7jvb = load_structure("../../examples/7JVB.cif", &file_first).unwrap();
         let file_helices = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_helix()).count();
         let file_sheets = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_sheet()).count();
         assert!(file_helices > 10);
@@ -642,7 +653,7 @@ mod tests {
         assert!(dssp_sheets > 50);
 
         // De novo protein structure has no _struct_conf header -> automatically uses coordinate DSSP
-        let c_lx = load_structure(Path::new("../../examples/fold_r8s15_mp3_model_0.cif")).unwrap();
+        let c_lx = load_structure(Path::new("../../examples/fold_r8s15_mp3_model_0.cif"), &file_first).unwrap();
         let lx_structured = c_lx.residues.iter().filter(|r| !r.sec_struct.is_loop()).count();
         assert!(lx_structured > 30);
     }

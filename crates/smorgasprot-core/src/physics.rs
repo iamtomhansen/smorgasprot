@@ -76,7 +76,7 @@ crate::param_group! {
 /// `base_a` and `base_b` are the optional 3D coordinates of the covalently bonded antecedent ("base")
 /// heavy atoms attached to `atom_a` and `atom_b`, used to enforce the Baker & Hubbard (1984) angular
 /// criterion on hydrogen bonds. `bonded` is the actual `BondKind` `complex.bonds`
-/// (`bonds::detect_bonds`) found for this pair, if any — checked before non-covalent
+/// (`contacts::covalent::compute_bonds_geometric`) found for this pair, if any — checked before non-covalent
 /// classification, so e.g. a disulfide (~2.05 Å S-S) is never mistaken for a steric clash. This
 /// reuses `BondKind` directly rather than re-deriving an equivalent classification here.
 ///
@@ -533,7 +533,7 @@ mod tests {
 
     #[test]
     fn proximity_criterion_matches_brute_force_beyond_sasa_reach() {
-        let structure = load_structure("../../examples/7JVB.cif").unwrap();
+        let structure = load_structure("../../examples/7JVB.cif", &Default::default()).unwrap();
         let base = InterfacePartition::from_chains(&structure, "t", "A", vec!["A".into()], "B", vec!["C".into()]);
         let sides = base.atom_sides(&structure);
         let p = AnalysisParams::default();
