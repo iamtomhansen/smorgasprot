@@ -11,7 +11,8 @@ use smorgasprot_core::{
     interface::{
         CavityParams, ContourParams, GeometryParams, InterfaceMeshParams, build_interface_cavities,
         build_interface_geometry, build_interface_negative_mesh, build_interface_sheet_mesh,
-        compute_mesh_volume_a3, compute_territory_contours, extract_interface_envelope_meshes,
+        auto_sasa_area_scale, compute_mesh_volume_a3, compute_territory_contours,
+        extract_interface_envelope_meshes,
     },
     surface::{
         GeodesicPreset, SurfaceParams, build_chain_surface_mesh_with_preset, compute_chain_explode_offsets,
@@ -607,6 +608,13 @@ impl ViewerDataset {
                 &self.draw_contour,
             );
         }
+    }
+
+    /// The largest SASA scale keeping atoms inside their territories (see
+    /// [`auto_sasa_area_scale`]), for the active interface under `draw_contour`.
+    pub fn auto_sasa_area_scale(&self) -> Option<f32> {
+        let iface = self.active_interface()?;
+        Some(auto_sasa_area_scale(&iface.map.territories, &iface.map.nodes, &self.draw_contour))
     }
 
     /// Returns whether `draw_contour` matches the dataset's `analysis_params`.

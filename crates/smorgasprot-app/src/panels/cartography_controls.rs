@@ -274,6 +274,16 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                         if param_group_controls(ui, &mut ds.draw_contour, None) {
                             contour_changed = true;
                         }
+                        let auto = ui.button("Auto SASA scale").on_hover_text(
+                            "Sets the largest SASA scale at which territories keep their atoms inside them \
+                             (target set by \"Auto scale: atoms inside own territory\"); adjust from there.",
+                        );
+                        if auto.clicked()
+                            && let Some(scale) = ds.auto_sasa_area_scale()
+                        {
+                            ds.draw_contour.sasa_area_scale = scale;
+                            contour_changed = true;
+                        }
                     });
                     let chan_mod = s.territories.fill != TerritoryLayerStyle::default().fill
                         || s.territories.stroke_width != TerritoryLayerStyle::default().stroke_width;
