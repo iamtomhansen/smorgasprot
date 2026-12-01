@@ -1,7 +1,7 @@
 //! Floating app-wide Preferences window: Rendering backend, View defaults, Analysis defaults, and config actions.
 
 use super::widgets;
-use crate::action::Action;
+use crate::action::{Action, ConfigAction};
 use crate::config::AppConfig;
 use crate::state::{RenderBackend, RenderingSettings, TransparencyMode, UiState};
 use egui::{CollapsingHeader, ComboBox, Context, RichText, ScrollArea, Ui, Window};
@@ -66,6 +66,9 @@ pub fn show(
                 }
                 state.view_params.grid_color = grid_color;
                 ui.add_space(6.0);
+                ui.label(RichText::new("Loading").strong());
+                param_collapsing(ui, "loading", &mut config.fetch, false, None);
+                ui.add_space(6.0);
                 ui.label(RichText::new("Analysis Defaults (applies on next load)").strong());
                 for group in config.analysis.groups_mut() {
                     param_collapsing(ui, "analysis", group, false, None);
@@ -79,17 +82,17 @@ fn config_toolbar(ui: &mut Ui, config_path: Option<&Path>, actions: &mut Vec<Act
     ui.horizontal(|ui| {
         let enabled = config_path.is_some();
         if ui.add_enabled(enabled, egui::Button::new("Save config")).clicked() {
-            actions.push(Action::SaveConfig);
+            actions.push(Action::Config(ConfigAction::Save));
         }
         if ui.add_enabled(enabled, egui::Button::new("Reload")).clicked() {
-            actions.push(Action::ReloadConfig);
+            actions.push(Action::Config(ConfigAction::Reload));
         }
         if ui
             .button("Reset to Defaults")
             .on_hover_text("Overwrite the active config file with built-in defaults")
             .clicked()
         {
-            actions.push(Action::ResetConfig);
+            actions.push(Action::Config(ConfigAction::Reset));
         }
     });
     match config_path {

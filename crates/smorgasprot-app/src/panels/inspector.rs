@@ -55,7 +55,7 @@ fn show_selection_and_diagnostics(ui: &mut Ui, ds: &ViewerDataset, state: &UiSta
 }
 
 fn show_cartography_inspector(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
-    ui.heading("🔍 Inspector & Diagnostics");
+    ui.heading("Inspector & Diagnostics");
     ui.add_space(4.0);
     show_selection_and_diagnostics(ui, ds, state, state.cartography.bfactor_mode);
 
@@ -160,7 +160,7 @@ fn render_interface_legend(
 }
 
 fn show_slice_inspector(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
-    ui.heading("🔍 Inspector & Diagnostics");
+    ui.heading("Inspector & Diagnostics");
     ui.add_space(4.0);
     show_selection_and_diagnostics(ui, ds, state, state.garnish.bfactor_mode);
 
@@ -243,7 +243,7 @@ fn show_slice_inspector(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
 }
 
 fn show_garnish_panel(ui: &mut Ui, ds: &ViewerDataset, state: &mut UiState) {
-    ui.heading("🎨 Palette & Legend");
+    ui.heading("Palette & Legend");
     ui.add_space(4.0);
 
     let g = &state.garnish;
@@ -528,7 +528,7 @@ fn residue_card(ui: &mut Ui, ds: &ViewerDataset, terr: &ResidueTerritory, sides:
     ui.label(format!("Chain {} • {} • {} interfacial atoms", terr.chain_id, terr.label_bottom, terr.member_atoms.len()));
     ui.label(format!("Buried ΔSASA: {:.1} Å²", terr.buried_sasa_a2));
     if terr.unsatisfied_polar_buried_sasa_a2 > 0.0 {
-        ui.colored_label(chrome.warning, "⚠️ Buried polar atom with 0 satisfied H-bonds/salt bridges.");
+        ui.colored_label(chrome.warning, "Warning: buried polar atom with 0 satisfied H-bonds/salt bridges.");
     }
 }
 

@@ -1,33 +1,38 @@
-//! Top menu bar: File and View menus, workspace tabs, and the dataset picker.
+//! Top menu bar: File and View menus, and the workspace tabs.
 
-use crate::action::Action;
-use crate::dataset::ViewerDataset;
+use crate::action::{Action, ExportAction, LoadAction, WorkspaceAction};
 use crate::state::{UiState, WorkspaceTab};
-use egui::{Align, ComboBox, Layout, Ui};
+use egui::Ui;
 use smorgasprot_core::InterfaceSide;
 
 /// Renders the menu bar; app-level effects are pushed to `actions`.
-pub fn show(ui: &mut Ui, datasets: &[ViewerDataset], active: usize, state: &mut UiState, actions: &mut Vec<Action>) {
+pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut Vec<Action>) {
     egui::menu::bar(ui, |ui| {
+        // File menu
         ui.menu_button("File", |ui| {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                if ui.button("📂 Open Structure…").clicked() {
-                    actions.push(Action::OpenFileDialog);
-                    ui.close_menu();
-                }
-                ui.separator();
-            }
-            if ui.button("📷 Export Viewport PNG…").clicked() {
-                actions.push(Action::ExportPng);
+            if ui.button("Open Structure…").clicked() {
+                actions.push(Action::Load(LoadAction::OpenDialog));
                 ui.close_menu();
             }
-            if ui.button("💾 Export Standalone HTML Report…").clicked() {
-                actions.push(Action::ExportHtml);
+            if ui.button("Fetch from PDB…").clicked() {
+                state.dialogs.fetch_pdb = Some(String::new());
+                ui.close_menu();
+            }
+            if ui.button("Close Structure").clicked() {
+                actions.push(Action::Workspace(WorkspaceAction::CloseActive));
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("⚙ Preferences…").clicked() {
+            if ui.button("Export Viewport PNG…").clicked() {
+                actions.push(Action::Export(ExportAction::Png));
+                ui.close_menu();
+            }
+            // if ui.button("Export Standalone HTML Report…").clicked() {
+            //     actions.push(Action::Export(ExportAction::Html));
+            //     ui.close_menu();
+            // }
+            ui.separator();
+            if ui.button("Preferences…").clicked() {
                 state.panels.preferences = !state.panels.preferences;
                 ui.close_menu();
             }
@@ -41,22 +46,23 @@ pub fn show(ui: &mut Ui, datasets: &[ViewerDataset], active: usize, state: &mut 
             }
         });
 
+        // View menu
         ui.menu_button("View", |ui| {
-            if ui.button("🧭 Reset Camera / Align to Tangent Plane Π").clicked() {
+            if ui.button("Reset Camera / Align to Tangent Plane Π").clicked() {
                 state.active_camera_mut().reset();
                 ui.close_menu();
             }
             ui.separator();
             let s = &mut state.cartography;
-            if ui.button("🔵 Solo Group A").clicked() {
+            if ui.button("Solo Group A").clicked() {
                 s.solo(InterfaceSide::SideA);
                 ui.close_menu();
             }
-            if ui.button("🟠 Solo Group B").clicked() {
+            if ui.button("Solo Group B").clicked() {
                 s.solo(InterfaceSide::SideB);
                 ui.close_menu();
             }
-            if ui.button("👁️ Show Both Groups").clicked() {
+            if ui.button("Show Both Groups").clicked() {
                 s.show_both();
                 ui.close_menu();
             }
@@ -66,23 +72,11 @@ pub fn show(ui: &mut Ui, datasets: &[ViewerDataset], active: usize, state: &mut 
             ui.checkbox(&mut state.panels.left_controls, "Controls Panel");
             ui.checkbox(&mut state.panels.right_inspector, "Inspector Panel");
             ui.checkbox(&mut state.panels.status_bar, "Status Bar");
-        });
-
-        // Right-aligned dataset picker (layout is right-to-left, so the label comes last).
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let Some(current) = datasets.get(active) else { return };
-            ComboBox::from_id_salt("dataset_select").selected_text(&current.title).show_ui(ui, |ui| {
-                for (idx, ds) in datasets.iter().enumerate() {
-                    if ui.selectable_label(idx == active, &ds.title).clicked() && idx != active {
-                        actions.push(Action::SelectDataset(idx));
-                    }
-                }
-            });
-            ui.label("Dataset:");
+            ui.checkbox(&mut state.panels.console, "Console");
         });
     });
 
-    if !datasets.is_empty() {
+    if has_dataset {
         ui.separator();
         ui.horizontal(|ui| {
             for (tab, label) in [

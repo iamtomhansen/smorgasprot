@@ -24,6 +24,8 @@ pub enum ParamDefault {
     Bool(bool),
     /// Index into a list of choices e.g. an Enum or Vec
     Choice(usize),
+    /// Text for `String` and `PathBuf` fields (an empty path means "not set").
+    Text(&'static str),
 }
 
 /// Conversion of a value into a [`ParamDefault`].
@@ -46,6 +48,12 @@ impl IntoParamDefault for usize {
 impl IntoParamDefault for bool {
     fn into_param_default(self) -> ParamDefault {
         ParamDefault::Bool(self)
+    }
+}
+
+impl IntoParamDefault for &'static str {
+    fn into_param_default(self) -> ParamDefault {
+        ParamDefault::Text(self)
     }
 }
 
@@ -132,6 +140,14 @@ impl ParamMeta {
             *val = d;
         }
     }
+
+    /// The default of a `String` or `PathBuf` field, or `""` for other kinds.
+    pub fn default_text(&self) -> &'static str {
+        match self.default {
+            ParamDefault::Text(d) => d,
+            _ => "",
+        }
+    }
 }
 
 /// Receives each field of a [`ParamGroup`]; implemented by editors and serializers.
@@ -141,6 +157,9 @@ pub trait ParamVisitor {
     fn visit_bool(&mut self, meta: &ParamMeta, value: &mut bool);
     /// Receives a choice parameter, allowing the visitor to select an index from the options.
     fn visit_choice(&mut self, meta: &ParamMeta, options: &'static [ChoiceOption], selected: &mut usize);
+    fn visit_string(&mut self, meta: &ParamMeta, value: &mut String);
+    /// Receives a filesystem path; empty means "not set".
+    fn visit_path(&mut self, meta: &ParamMeta, value: &mut std::path::PathBuf);
 }
 
 /// Scalar types allowed in a [`ParamGroup`].
@@ -183,6 +202,30 @@ impl ParamValue for bool {
     }
     fn is_default(&self, meta: &ParamMeta) -> bool {
         meta.is_default_bool(*self)
+    }
+}
+
+impl ParamValue for String {
+    fn accept(&mut self, meta: &ParamMeta, visitor: &mut dyn ParamVisitor) {
+        visitor.visit_string(meta, self);
+    }
+    fn reset(&mut self, meta: &ParamMeta) {
+        *self = meta.default_text().to_owned();
+    }
+    fn is_default(&self, meta: &ParamMeta) -> bool {
+        self == meta.default_text()
+    }
+}
+
+impl ParamValue for std::path::PathBuf {
+    fn accept(&mut self, meta: &ParamMeta, visitor: &mut dyn ParamVisitor) {
+        visitor.visit_path(meta, self);
+    }
+    fn reset(&mut self, meta: &ParamMeta) {
+        *self = meta.default_text().into();
+    }
+    fn is_default(&self, meta: &ParamMeta) -> bool {
+        self.as_os_str() == meta.default_text()
     }
 }
 
@@ -336,6 +379,74 @@ macro_rules! __param_group_impl {
                     $crate::__param_desc!($(#[desc = $desc])? $(#[doc = $doc])*),
                     Some($min as f64),
                     Some($max as f64),
+                    $default
+                ]
+            ]
+            body: [ $( $rest )* ]
+        }
+    };
+
+    // Text fields: `String` or `PathBuf`, with a string-literal default.
+    (
+        @accum
+        header: [ $($h:tt)* ]
+        fields: [ $($f:tt)* ]
+        defaults: [ $($d:tt)* ]
+        visits: [ $($v:tt)* ]
+        body: [
+            $(#[doc = $doc:literal])*
+            $(#[desc = $desc:literal])?
+            $field:ident : String = $default:literal, $name_lit:literal ;
+            $( $rest:tt )*
+        ]
+    ) => {
+        $crate::__param_group_impl! {
+            @accum
+            header: [ $($h)* ]
+            fields: [ $($f)* $(#[doc = $doc])* pub $field: ::std::string::String, ]
+            defaults: [ $($d)* $field: ::std::string::String::from($default), ]
+            visits: [
+                $($v)*
+                [
+                    $field,
+                    $name_lit,
+                    "",
+                    $crate::__param_desc!($(#[desc = $desc])? $(#[doc = $doc])*),
+                    None,
+                    None,
+                    $default
+                ]
+            ]
+            body: [ $( $rest )* ]
+        }
+    };
+    (
+        @accum
+        header: [ $($h:tt)* ]
+        fields: [ $($f:tt)* ]
+        defaults: [ $($d:tt)* ]
+        visits: [ $($v:tt)* ]
+        body: [
+            $(#[doc = $doc:literal])*
+            $(#[desc = $desc:literal])?
+            $field:ident : PathBuf = $default:literal, $name_lit:literal ;
+            $( $rest:tt )*
+        ]
+    ) => {
+        $crate::__param_group_impl! {
+            @accum
+            header: [ $($h)* ]
+            fields: [ $($f)* $(#[doc = $doc])* pub $field: ::std::path::PathBuf, ]
+            defaults: [ $($d)* $field: ::std::path::PathBuf::from($default), ]
+            visits: [
+                $($v)*
+                [
+                    $field,
+                    $name_lit,
+                    "",
+                    $crate::__param_desc!($(#[desc = $desc])? $(#[doc = $doc])*),
+                    None,
+                    None,
                     $default
                 ]
             ]
@@ -499,5 +610,56 @@ impl AnalysisParams {
             &mut self.geometry,
             &mut self.cavities,
         ]
+    }
+}
+
+#[cfg(test)]
+mod text_param_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    crate::param_group! {
+        /// A group with text fields.
+        pub struct TextParams("text", "Text") {
+            /// Server name.
+            server: String = "rcsb", "Server";
+            /// Download cache directory.
+            cache_dir: PathBuf = "", "Cache directory";
+        }
+    }
+
+    struct Collect(Vec<(&'static str, String)>);
+
+    impl ParamVisitor for Collect {
+        fn visit_f32(&mut self, _: &ParamMeta, _: &mut f32) {}
+        fn visit_usize(&mut self, _: &ParamMeta, _: &mut usize) {}
+        fn visit_bool(&mut self, _: &ParamMeta, _: &mut bool) {}
+        fn visit_choice(&mut self, _: &ParamMeta, _: &'static [ChoiceOption], _: &mut usize) {}
+        fn visit_string(&mut self, meta: &ParamMeta, value: &mut String) {
+            self.0.push((meta.key, value.clone()));
+        }
+        fn visit_path(&mut self, meta: &ParamMeta, value: &mut PathBuf) {
+            self.0.push((meta.key, value.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn text_fields_default_reset_and_round_trip() {
+        let mut p = TextParams::default();
+        assert_eq!(p.server, "rcsb");
+        assert_eq!(p.cache_dir, PathBuf::new());
+
+        p.server = "pdbe".into();
+        p.cache_dir = "/tmp/pdb".into();
+        assert!(!p.is_default());
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<TextParams>(&json).unwrap(), p);
+
+        let mut seen = Collect(Vec::new());
+        p.visit(&mut seen);
+        assert_eq!(seen.0, vec![("server", "pdbe".to_owned()), ("cache_dir", "/tmp/pdb".to_owned())]);
+
+        p.reset();
+        assert!(p.is_default());
     }
 }

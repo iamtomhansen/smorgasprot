@@ -1,6 +1,7 @@
 //! Render-ready snapshot of one loaded complex and its interface maps.
 
 use crate::state::SurfaceCulling;
+use std::sync::Arc;
 use serde::Serialize;
 use smorgasprot_core::isosurface::SurfaceMesh;
 use smorgasprot_core::structure::{AtomIdx, ChainIdx, ChainName, Element, ResidueIdx, Structure};
@@ -71,6 +72,26 @@ impl AtomMeta {
     /// Compact residue:atom label, e.g. `GLU 42:OE1`.
     pub fn residue_atom_label(&self) -> String {
         format!("{} {}:{}", self.res_name, self.res_num, self.atom_name)
+    }
+}
+
+/// Which interface a build writes to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InterfaceTarget {
+    New,
+    Edit(usize),
+}
+
+/// Owned snapshot of what an interface build reads, so it can run as a background job.
+pub struct InterfaceBuildInputs {
+    complex: Arc<Structure>,
+    draw_chain_meshes: Vec<SurfaceMesh>,
+    analysis_params: AnalysisParams,
+}
+
+impl InterfaceBuildInputs {
+    pub fn compute(&self, partition: InterfacePartition) -> Result<InterfaceViewData, String> {
+        InterfaceViewData::compute(&self.complex, partition, &self.draw_chain_meshes, &self.analysis_params)
     }
 }
 
@@ -220,7 +241,7 @@ pub struct ViewerDataset {
     pub default_origin: [f32; 3],
     /// Source complex structure (retained in-memory for live recomputation; not exported).
     #[serde(skip)]
-    pub complex: Option<Structure>,
+    pub complex: Option<Arc<Structure>>,
     /// Immutable analytical parameters used to compute scientific maps, stats, and void volumes.
     #[serde(skip)]
     analysis_params: AnalysisParams,
@@ -332,7 +353,7 @@ impl ViewerDataset {
             interfaces,
             active_interface,
             default_origin: complex_centroid(complex),
-            complex: Some(complex.clone()),
+            complex: Some(Arc::new(complex.clone())),
             analysis_params: analysis_params.clone(),
             draw_preset: initial_preset,
             draw_mesh: initial_draw_surface.clone(),
@@ -419,32 +440,33 @@ impl ViewerDataset {
         self.draw_mesh = SurfaceParams::display();
     }
 
-    /// Evaluates `partition` against this dataset's complex and `analysis_params`.
-    fn compute_interface(&self, partition: InterfacePartition) -> Result<InterfaceViewData, String> {
-        let Some(complex) = &self.complex else {
-            return Err("No complex structure available for interface computation".into());
-        };
-        InterfaceViewData::compute(complex, partition, &self.draw_chain_meshes(), &self.analysis_params)
+    /// Identifies this dataset across frames, so a background build's result reaches the dataset
+    /// it was started for.
+    pub fn instance_id(&self) -> u64 {
+        self.draw_instance_id
     }
 
-    /// Adds a new interface partition, precomputing its analytical map and presentation geometry.
-    pub fn add_interface(&mut self, partition: InterfacePartition) -> Result<usize, String> {
-        let iface = self.compute_interface(partition)?;
-        self.interfaces.push(iface);
-        let idx = self.interfaces.len() - 1;
-        self.active_interface = Some(idx);
-        self.draw_mesh_gen = self.draw_mesh_gen.wrapping_add(1);
-        Ok(idx)
+    /// What an interface build for this dataset needs, owned so a job can take it.
+    pub fn interface_build_inputs(&self) -> Result<InterfaceBuildInputs, String> {
+        let complex = self.complex.clone().ok_or("No complex structure available for interface computation")?;
+        Ok(InterfaceBuildInputs {
+            complex,
+            draw_chain_meshes: self.draw_chain_meshes(),
+            analysis_params: self.analysis_params.clone(),
+        })
     }
 
-    /// Replaces the interface at `idx` with a recomputed `partition`; leaves it untouched on error.
-    pub fn replace_interface(&mut self, idx: usize, partition: InterfacePartition) -> Result<(), String> {
-        if idx >= self.interfaces.len() {
-            return Err(format!("No interface at index {idx}"));
+    /// Installs a finished build: a new interface becomes active; an edit replaces its target. An
+    /// edit whose interface was removed meanwhile is added as new instead.
+    pub fn install_interface(&mut self, target: InterfaceTarget, interface: InterfaceViewData) {
+        match target {
+            InterfaceTarget::Edit(idx) if idx < self.interfaces.len() => self.interfaces[idx] = interface,
+            _ => {
+                self.interfaces.push(interface);
+                self.active_interface = Some(self.interfaces.len() - 1);
+            }
         }
-        self.interfaces[idx] = self.compute_interface(partition)?;
         self.draw_mesh_gen = self.draw_mesh_gen.wrapping_add(1);
-        Ok(())
     }
 
     /// Removes the interface at `idx` and keeps `active_interface` valid.

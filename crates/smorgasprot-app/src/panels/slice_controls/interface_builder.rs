@@ -1,47 +1,39 @@
 //! Popover for creating or editing an interface: chain sides plus atom inclusion criteria.
 
 use super::super::widgets::{button_popover, close_popover, popover_header};
-use crate::dataset::ViewerDataset;
+use crate::action::{Action, InterfaceAction};
+use crate::dataset::{InterfaceTarget, ViewerDataset};
 use crate::loader::{GROUP_A_NAME, GROUP_B_NAME};
 use crate::style::InterfaceSidePalette;
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 use smorgasprot_core::{InterfaceCriterion, InterfacePartition, InterfaceSide};
 use smorgasprot_core::structure::ChainName;
 
 /// Rows of the chain-side list shown before it scrolls.
 const VISIBLE_CHAIN_ROWS: f32 = 8.0;
 
-/// Which interface the builder writes to on apply.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BuilderTarget {
-    New,
-    Edit(usize),
-}
-
 /// In-progress interface definition; committed to `ViewerDataset` only on apply.
 #[derive(Clone)]
 pub struct InterfaceDraft {
-    target: BuilderTarget,
+    target: InterfaceTarget,
     name: String,
     /// 1:1 with `ViewerDataset::chains`.
     chain_sides: Vec<InterfaceSide>,
     criteria: Vec<InterfaceCriterion>,
-    error: Option<String>,
 }
 
 impl InterfaceDraft {
-    fn new(ds: &ViewerDataset, target: BuilderTarget) -> Self {
-        match target.edit_partition(ds) {
+    fn new(ds: &ViewerDataset, target: InterfaceTarget) -> Self {
+        match edit_partition(target, ds) {
             Some(p) => Self {
                 target,
                 name: p.name.clone(),
                 chain_sides: ds.chains.iter().map(|c| p.chain_side(c.chain_id.as_str())).collect(),
                 criteria: p.criteria.clone(),
-                error: None,
             },
             // Pre-pairs the first two chains, the common two-chain case.
             None => Self {
-                target: BuilderTarget::New,
+                target: InterfaceTarget::New,
                 name: format!("Interface {}", ds.interfaces.len() + 1),
                 chain_sides: (0..ds.chains.len())
                     .map(|i| match i {
@@ -51,7 +43,6 @@ impl InterfaceDraft {
                     })
                     .collect(),
                 criteria: InterfaceCriterion::defaults(),
-                error: None,
             },
         }
     }
@@ -78,8 +69,9 @@ impl InterfaceDraft {
         }
     }
 
-    fn apply(&self, ds: &mut ViewerDataset) -> Result<(), String> {
-        let (group_a_name, group_b_name) = match self.target.edit_partition(ds) {
+    /// The partition this draft describes.
+    fn partition(&self, ds: &ViewerDataset) -> InterfacePartition {
+        let (group_a_name, group_b_name) = match edit_partition(self.target, ds) {
             Some(p) => (p.group_a_name.clone(), p.group_b_name.clone()),
             None => (GROUP_A_NAME.to_owned(), GROUP_B_NAME.to_owned()),
         };
@@ -87,45 +79,39 @@ impl InterfaceDraft {
             "" => format!("Interface {}", ds.interfaces.len() + 1),
             trimmed => trimmed.to_owned(),
         };
-        let partition = InterfacePartition::new(
+        InterfacePartition::new(
             name,
             group_a_name,
             self.chains_on(ds, InterfaceSide::SideA),
             group_b_name,
             self.chains_on(ds, InterfaceSide::SideB),
         )
-        .with_criteria(self.criteria.clone());
-        match self.target {
-            BuilderTarget::New => ds.add_interface(partition).map(|_| ()),
-            BuilderTarget::Edit(idx) => ds.replace_interface(idx, partition),
-        }
+        .with_criteria(self.criteria.clone())
     }
 }
 
-impl BuilderTarget {
-    fn edit_partition(self, ds: &ViewerDataset) -> Option<&InterfacePartition> {
-        match self {
-            Self::New => None,
-            Self::Edit(idx) => ds.interfaces.get(idx).map(|i| &i.partition),
-        }
+/// The partition being edited, if `target` is an existing interface.
+fn edit_partition(target: InterfaceTarget, ds: &ViewerDataset) -> Option<&InterfacePartition> {
+    match target {
+        InterfaceTarget::New => None,
+        InterfaceTarget::Edit(idx) => ds.interfaces.get(idx).map(|i| &i.partition),
     }
 }
 
-/// Draws `button` as the toggle for a builder popover writing to `target`.
-/// Returns `true` on the frame a new interface is created.
+/// Draws `button` as the toggle for a builder popover writing to `target`; applying queues an
+/// [`InterfaceAction::Build`].
 pub fn builder_popover(
     ui: &mut Ui,
     button: &egui::Response,
-    ds: &mut ViewerDataset,
-    target: BuilderTarget,
+    ds: &ViewerDataset,
+    target: InterfaceTarget,
     draft: &mut Option<InterfaceDraft>,
     sides: &InterfaceSidePalette,
-    danger_color: Color32,
-) -> bool {
-    let mut created = false;
+    actions: &mut Vec<Action>,
+) {
     let id_salt = match target {
-        BuilderTarget::New => "interface_builder_new",
-        BuilderTarget::Edit(_) => "interface_builder_edit",
+        InterfaceTarget::New => "interface_builder_new",
+        InterfaceTarget::Edit(_) => "interface_builder_edit",
     };
     let opened = button_popover(ui, id_salt, button, |ui| {
         let stale = draft
@@ -135,9 +121,8 @@ pub fn builder_popover(
             *draft = Some(InterfaceDraft::new(ds, target));
         }
         if let Some(d) = draft.as_mut()
-            && let Some(outcome) = builder_contents(ui, ds, d, sides, danger_color)
+            && builder_contents(ui, ds, d, sides, actions).is_some()
         {
-            created = outcome == Outcome::Applied && target == BuilderTarget::New;
             *draft = None;
             close_popover(ui.ctx());
         }
@@ -145,7 +130,6 @@ pub fn builder_popover(
     if opened {
         *draft = Some(InterfaceDraft::new(ds, target));
     }
-    created
 }
 
 /// How the user closed the builder.
@@ -158,14 +142,14 @@ enum Outcome {
 /// Returns an outcome once the draft has been successfully applied or cancelled.
 fn builder_contents(
     ui: &mut Ui,
-    ds: &mut ViewerDataset,
+    ds: &ViewerDataset,
     draft: &mut InterfaceDraft,
     sides: &InterfaceSidePalette,
-    danger_color: Color32,
+    actions: &mut Vec<Action>,
 ) -> Option<Outcome> {
     let title = match draft.target {
-        BuilderTarget::New => "New interface",
-        BuilderTarget::Edit(_) => "Edit interface",
+        InterfaceTarget::New => "New interface",
+        InterfaceTarget::Edit(_) => "Edit interface",
     };
     popover_header(ui, true, title, false, || {});
 
@@ -183,10 +167,6 @@ fn builder_contents(
     ui.weak("An atom on either side is interfacial if it meets any criterion.");
     criteria_list(ui, &mut draft.criteria);
 
-    if let Some(err) = &draft.error {
-        ui.colored_label(danger_color, err);
-    }
-
     ui.separator();
     let blocker = draft.blocker();
     let mut outcome = None;
@@ -195,8 +175,8 @@ fn builder_contents(
             outcome = Some(Outcome::Cancelled);
         }
         let apply_label = match draft.target {
-            BuilderTarget::New => "Create",
-            BuilderTarget::Edit(_) => "Apply",
+            InterfaceTarget::New => "Create",
+            InterfaceTarget::Edit(_) => "Apply",
         };
         let resp = ui.add_enabled(blocker.is_none(), egui::Button::new(RichText::new(apply_label).strong()));
         let resp = match blocker {
@@ -204,10 +184,9 @@ fn builder_contents(
             None => resp,
         };
         if resp.clicked() {
-            match draft.apply(ds) {
-                Ok(()) => outcome = Some(Outcome::Applied),
-                Err(e) => draft.error = Some(e),
-            }
+            let partition = draft.partition(ds);
+            actions.push(Action::Interface(InterfaceAction::Build { target: draft.target, partition }));
+            outcome = Some(Outcome::Applied);
         }
     });
     outcome

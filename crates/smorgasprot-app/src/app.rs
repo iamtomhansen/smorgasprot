@@ -1,19 +1,20 @@
-//! `SmorgasprotApp`: the `eframe::App` that owns datasets and UI state and lays out the panels.
-//! Each frame: advance animations, draw panels, then apply queued `Action`s.
+//! `SmorgasprotApp`: the `eframe::App` that owns each domain (workspace, jobs, config, export) and
+//! lays out the panels. Each frame: advance animations, draw panels, then route queued `Action`s
+//! to their domain's handler.
 
-use crate::action::Action;
-use crate::config::{AppConfig, ConfigPollEvent, ConfigWatcher, StartupConfig};
+use crate::action::{Action, LoadAction};
+use crate::config::{self, AppConfig, ConfigWatcher, StartupConfig};
 use crate::dataset::ViewerDataset;
-use crate::files::{self, FileKind, InputFile};
-use crate::jobs::{JobOutput, JobQueue};
+use crate::export::Exporter;
+use crate::files;
+use crate::jobs::{JobOutput, JobQueue, JobResult};
 use crate::loader;
 use crate::panels;
 use crate::render::GpuSurfaceRenderer;
-use crate::state::{RenderingSettings, SurfaceCulling, UiState};
-use crate::status::StatusMessage;
+use crate::state::{RenderingSettings, UiState};
 use crate::viewport;
+use crate::workspace::Workspace;
 use egui::{CentralPanel, Context, SidePanel, TopBottomPanel};
-use std::path::Path;
 
 /// Default width of the left controls panel (px).
 const LEFT_PANEL_WIDTH: f32 = 320.0;
@@ -23,26 +24,19 @@ const RIGHT_PANEL_WIDTH: f32 = 310.0;
 const SIDE_PANEL_RANGE: std::ops::RangeInclusive<f32> = 220.0..=560.0;
 /// Longest frame step fed to animations (s), so a stalled frame doesn't teleport tweens.
 const MAX_DT_S: f32 = 0.1;
-/// Output path for File → Export on native targets.
-#[cfg(not(target_arch = "wasm32"))]
-const EXPORT_PATH: &str = "viewer.html";
 
-/// Top-level application: every loaded dataset, the active one, and session UI state.
+/// Top-level application: the open datasets, session UI state, and app-wide services.
 pub struct SmorgasprotApp {
-    datasets: Vec<ViewerDataset>,
-    active: usize,
+    workspace: Workspace,
     state: UiState,
     config: AppConfig,
     startup_rendering: RenderingSettings,
     config_watcher: ConfigWatcher,
-    status: Option<StatusMessage>,
     jobs: JobQueue,
+    exporter: Exporter,
     /// `None` on the glow escape hatch or a wgpu init failure; `complex_scene` falls back to
     /// its CPU `DrawList` path for surfaces in that case (the "GPU check").
     gpu_surfaces: Option<GpuSurfaceRenderer>,
-    last_viewport_rect: Option<egui::Rect>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pending_png_export: Option<std::path::PathBuf>,
 }
 
 impl SmorgasprotApp {
@@ -56,310 +50,79 @@ impl SmorgasprotApp {
         let startup_rendering = config.rendering.clone();
         let mut state = UiState::default();
         state.view_params = config.view.clone();
-        let status = warning.map(|w| StatusMessage::warning(w, 0.0, &state.view_params.status));
-        let config_watcher = ConfigWatcher::new(path);
+        if let Some(warning) = warning {
+            state.console.warning(warning);
+        }
         Self {
-            datasets,
-            active: 0,
+            workspace: Workspace::new(datasets),
             state,
             config,
             startup_rendering,
-            config_watcher,
-            status,
+            config_watcher: ConfigWatcher::new(path),
             jobs: JobQueue::default(),
+            exporter: Exporter::default(),
             gpu_surfaces,
-            last_viewport_rect: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            pending_png_export: None,
         }
     }
 
-    fn apply_reloaded_config(&mut self, cfg: AppConfig) {
-        self.state.view_params = cfg.view.clone();
-        self.config = cfg;
-    }
-
-    /// Spawns a background load of `files`, discarding the current workspace on success.
-    fn start_load(&mut self, ctx: &Context, files: Vec<InputFile>) {
-        let label = match files.as_slice() {
-            [one] => format!("Loading {}…", one.name),
-            many => format!("Loading {} structures…", many.len()),
-        };
-        let analysis = self.config.analysis.clone();
-        self.jobs.spawn(ctx, label, move || {
-            let started = web_time::Instant::now();
-            let loaded = loader::load_files(files, &analysis)?;
-            let datasets = loaded.into_iter().map(|l| l.dataset).collect();
-            Ok(JobOutput::Opened { datasets, elapsed: started.elapsed() })
-        });
-    }
-
-    /// Applies one panel-requested command; `now` is egui time in seconds.
-    fn apply(
-        &mut self,
-        action: Action,
-        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] ctx: &Context,
-        now: f64,
-    ) {
+    /// Routes one panel-requested command to the handler for its domain.
+    fn apply(&mut self, action: Action, ctx: &Context) {
         match action {
-            Action::SelectDataset(idx) if idx < self.datasets.len() => {
-                self.active = idx;
-                // Atom and residue indices are per-dataset, so the old selection is cleared.
-                // Surface display settings (preset/mesh params/culling) live on `ViewerDataset`
-                // itself, not here, so there's nothing else to reconcile when switching tabs.
-                self.state.selection.clear();
-            }
-            Action::SelectDataset(_) => {}
-            #[cfg(not(target_arch = "wasm32"))]
-            Action::OpenFileDialog => {
-                let picked = files::dialogs::pick_structures();
-                if !picked.is_empty() {
-                    self.start_load(ctx, picked);
-                }
-            }
-            Action::LoadExample(spec) => {
-                let label = format!("Loading {}…", spec.id);
-                let analysis = self.config.analysis.clone();
-                self.jobs.spawn(ctx, label, move || {
-                    let started = web_time::Instant::now();
-                    let loaded = loader::load(&spec, &analysis)?;
-                    Ok(JobOutput::Opened {
-                        datasets: vec![loaded.dataset],
-                        elapsed: started.elapsed(),
-                    })
-                });
-            }
-            Action::ExportPng => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let default_name = self
-                        .datasets
-                        .get(self.active)
-                        .map_or_else(|| "viewport.png".to_owned(), |ds| format!("{}.png", ds.id));
-                    if let Some(path) = files::dialogs::pick_png_save(&default_name) {
-                        self.pending_png_export = Some(path);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-                        ctx.request_repaint();
-                    }
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.status = Some(StatusMessage::error(
-                        "PNG export is not yet available in the browser build.",
-                        now,
-                        &self.state.view_params.status,
-                    ));
-                }
-            }
-            Action::ExportHtml => self.status = Some(self.export_html(now)),
-            Action::DismissStatus => self.status = None,
-            Action::SaveConfig => {
-                self.config.view = self.state.view_params.clone();
-                let params = &self.state.view_params.status;
-                self.status = Some(match self.config_watcher.path().map(Path::to_path_buf) {
-                    Some(path) => match self.config.save_to(&path) {
-                        Ok(()) => {
-                            self.config_watcher.record_synced();
-                            StatusMessage::success(format!("Saved config to {}", path.display()), now, params)
-                        }
-                        Err(err) => StatusMessage::error(err, now, params),
-                    },
-                    None => StatusMessage::warning("No config path available.", now, params),
-                });
-            }
-            Action::ReloadConfig => {
-                self.status = Some(match self.config_watcher.path().map(Path::to_path_buf) {
-                    Some(path) => match AppConfig::reload_from(&path) {
-                        Ok(cfg) => {
-                            self.apply_reloaded_config(cfg);
-                            self.config_watcher.record_synced();
-                            StatusMessage::info(format!("Reloaded {}", path.display()), now, &self.state.view_params.status)
-                        }
-                        Err(err) => StatusMessage::warning(err, now, &self.state.view_params.status),
-                    },
-                    None => StatusMessage::warning("No config path available.", now, &self.state.view_params.status),
-                });
-            }
-            Action::ResetConfig => {
-                let default_cfg = AppConfig::default();
-                self.apply_reloaded_config(default_cfg.clone());
-                self.status = Some(match self.config_watcher.path().map(Path::to_path_buf) {
-                    Some(path) => match default_cfg.save_to(&path) {
-                        Ok(()) => {
-                            self.config_watcher.record_synced();
-                            StatusMessage::success(
-                                format!("Reset config to defaults ({})", path.display()),
-                                now,
-                                &self.state.view_params.status,
-                            )
-                        }
-                        Err(err) => StatusMessage::error(err, now, &self.state.view_params.status),
-                    },
-                    None => StatusMessage::info("Reset preferences to defaults.", now, &self.state.view_params.status),
-                });
-            }
+            Action::Workspace(a) => self.workspace.apply(a, &mut self.state),
+            Action::Interface(a) => self.workspace.build_interface(a, ctx, &mut self.jobs, &mut self.state.console),
+            Action::Load(a) => loader::apply(a, ctx, &mut self.jobs, &self.config.analysis, &mut self.state.console),
+            Action::Export(a) => self.exporter.apply(a, ctx, &self.workspace, &mut self.state.console),
+            Action::Config(a) => config::apply(a, &mut self.config, &mut self.config_watcher, &mut self.state),
+            Action::Jobs(a) => self.jobs.apply(a, &mut self.state.console),
         }
     }
 
-    /// Applies a finished background job: a successful load replaces the whole workspace.
-    fn apply_job(&mut self, result: crate::jobs::JobResult, now: f64) {
-        let params = self.state.view_params.status.clone();
-        self.status = Some(match result {
-            Ok(JobOutput::Opened { datasets, elapsed }) => {
-                let what = match datasets.as_slice() {
-                    [one] => one.title.clone(),
-                    many => format!("{} structures", many.len()),
-                };
-                self.datasets = datasets;
-                self.active = 0;
-                self.state.selection.clear();
-                let has_interface = self.datasets.first().is_some_and(|ds| ds.active_interface().is_some());
-                self.state.garnish.retarget_color_defaults(has_interface);
-
-                // A large structure starts at a coarser preset + backface culling, decided and
-                // baked onto the dataset itself at construction in `ViewerDataset::new` — this
-                // just reads that fact to phrase the status message, it isn't deciding anything.
-                let detail_note = match self.datasets.first() {
-                    Some(ds) if ds.culling == SurfaceCulling::Backfaces => " (reduced display detail due to size)",
-                    _ => "",
-                };
-                StatusMessage::success(format!("Loaded {what} in {:.2}s{detail_note}", elapsed.as_secs_f64()), now, &params)
+    /// Applies a finished background job.
+    fn apply_job(&mut self, result: JobResult, ctx: &Context) {
+        match result {
+            Ok(JobOutput::Opened { datasets, elapsed }) => self.workspace.open(datasets, elapsed, &mut self.state),
+            Ok(JobOutput::InterfaceBuilt { dataset, target, interface }) => {
+                self.workspace.finish_interface(dataset, target, *interface, &mut self.state);
             }
-            Err(e) => StatusMessage::error(e, now, &params),
-        });
-    }
-
-    /// Writes the standalone HTML report and returns a status message describing the outcome.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn export_html(&self, now: f64) -> StatusMessage {
-        let params = &self.state.view_params.status;
-        let written = crate::export::generate_viewer_html(&self.datasets)
-            .and_then(|html| std::fs::write(EXPORT_PATH, html).map_err(|e| format!("Failed to write {EXPORT_PATH}: {e}")));
-        match written {
-            Ok(()) => {
-                let path = std::fs::canonicalize(EXPORT_PATH).unwrap_or_else(|_| EXPORT_PATH.into());
-                StatusMessage::success(format!("Exported self-contained report to {}", path.display()), now, params)
-            }
-            Err(e) => StatusMessage::error(e, now, params),
+            Ok(JobOutput::Picked(Some(file))) => self.apply(Action::Load(LoadAction::Files(vec![file])), ctx),
+            Ok(JobOutput::Picked(None)) => {}
+            Err(e) => self.state.console.error(e),
         }
     }
-
-    /// Browser builds have no filesystem; a download-based export is future work.
-    #[cfg(target_arch = "wasm32")]
-    fn export_html(&self, now: f64) -> StatusMessage {
-        StatusMessage::error(
-            "HTML export is not yet available in the browser build.",
-            now,
-            &self.state.view_params.status,
-        )
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn write_viewport_png(
-    path: &std::path::Path,
-    image: &egui::ColorImage,
-    viewport_rect: Option<egui::Rect>,
-    pixels_per_point: f32,
-) -> Result<(), String> {
-    let cropped;
-    let src = if let Some(rect) = viewport_rect {
-        cropped = image.region(&rect, Some(pixels_per_point));
-        &cropped
-    } else {
-        image
-    };
-    let [w, h] = src.size;
-    if w == 0 || h == 0 {
-        return Err("Viewport has zero area.".into());
-    }
-    let file = std::fs::File::create(path).map_err(|e| format!("Failed to create {}: {e}", path.display()))?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|e| format!("PNG header error: {e}"))?;
-    let bytes: &[u8] = bytemuck::cast_slice(&src.pixels);
-    writer.write_image_data(bytes).map_err(|e| format!("PNG write error: {e}"))?;
-    Ok(())
 }
 
 impl eframe::App for SmorgasprotApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(MAX_DT_S)));
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.pending_png_export.is_some() {
-            let shot = ctx.input(|i| {
-                i.events.iter().find_map(|ev| match ev {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                    _ => None,
-                })
-            });
-            if let Some(img) = shot
-                && let Some(path) = self.pending_png_export.take()
-            {
-                let params = &self.state.view_params.status;
-                self.status = Some(match write_viewport_png(&path, &img, self.last_viewport_rect, ctx.pixels_per_point()) {
-                    Ok(()) => StatusMessage::success(format!("Exported viewport PNG to {}", path.display()), now, params),
-                    Err(e) => StatusMessage::error(e, now, params),
-                });
-            }
-        }
+        self.state.console.tick(now);
+        self.exporter.poll(ctx, &mut self.state.console);
         if self.state.step_animations(dt) {
             ctx.request_repaint();
         }
 
         // Apply any debounced presentation surface or interface sheet remesh whose timer has elapsed before rendering.
-        for ds in &mut self.datasets {
+        for ds in self.workspace.datasets_mut() {
             ds.poll_draw_surface_remesh(now);
             ds.poll_interface_sheet_remesh(now);
             ds.poll_cavity_remesh(now);
             ds.poll_contour_remesh(now);
         }
 
-        // Poll app config for external edits at the configured cadence.
-        match self.config_watcher.poll(now, self.state.view_params.config.poll_interval_s) {
-            Some(ConfigPollEvent::Reloaded(cfg)) => {
-                self.apply_reloaded_config(cfg);
-                self.status = Some(StatusMessage::info(
-                    "Reloaded config from disk.",
-                    now,
-                    &self.state.view_params.status,
-                ));
-            }
-            Some(ConfigPollEvent::Warning(err)) => {
-                self.status = Some(StatusMessage::warning(err, now, &self.state.view_params.status));
-            }
-            None => {}
-        }
-        if let Some(delay) = self.config_watcher.next_poll_delay_s(now, self.state.view_params.config.poll_interval_s) {
+        if let Some(delay) = config::poll(now, &mut self.config, &mut self.config_watcher, &mut self.state) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay));
         }
 
-        // Expire auto-timed status messages, and schedule a wake-up when due.
-        if let Some(msg) = &self.status {
-            if msg.is_expired(now) {
-                self.status = None;
-            } else if let Some(rem) = msg.remaining_s(now) {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(rem));
-            }
+        // Apply finished loads before drawing, so their message shows this frame.
+        for result in self.jobs.poll() {
+            self.apply_job(result, ctx);
         }
 
-        // Apply finished loads before drawing, so their status message shows this frame.
-        for (_label, result) in self.jobs.poll() {
-            self.apply_job(result, now);
-        }
+        let mut actions = Vec::new();
 
-        // Dropped structure files start a load the same way the Open dialog does.
-        let (structures, others): (Vec<_>, Vec<_>) =
-            files::take_dropped(ctx).into_iter().partition(|f| f.kind() == FileKind::Structure);
-        if !structures.is_empty() {
-            self.start_load(ctx, structures);
-        } else if !others.is_empty() {
-            self.status = Some(StatusMessage::warning(
-                "Only PDB/mmCIF structure files can be opened here (session files aren't supported yet).",
-                now,
-                &self.state.view_params.status,
-            ));
+        // Dropped files load the same way the Open dialog does.
+        let dropped = files::take_dropped(ctx);
+        if !dropped.is_empty() {
+            actions.push(Action::Load(LoadAction::Files(dropped)));
         }
 
         if self.jobs.is_busy() {
@@ -374,32 +137,25 @@ impl eframe::App for SmorgasprotApp {
             self.state.palette.chrome.viewport_bg = self.state.view_params.viewport_bg;
             self.state.palette.chrome.ink = egui::Color32::from_rgb(15, 23, 42);
         }
-        let mut actions = Vec::new();
 
         // Edge panels must be added before the central panel.
         TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            panels::top_bar::show(ui, &self.datasets, self.active, &mut self.state, &mut actions);
+            panels::top_bar::show(ui, self.workspace.active().is_some(), &mut self.state, &mut actions);
         });
         if self.state.panels.status_bar {
             TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-                panels::status_bar::show(
-                    ui,
-                    self.datasets.get(self.active),
-                    self.status.as_ref(),
-                    self.jobs.running().next(),
-                    &self.state.palette.chrome,
-                    &mut actions,
-                );
+                let running: Vec<_> = self.jobs.running().collect();
+                panels::status_bar::show(ui, self.workspace.active(), &running, &mut self.state, &mut actions);
             });
         }
 
-        if let Some(ds) = self.datasets.get_mut(self.active) {
+        if let Some(ds) = self.workspace.active_mut() {
             if self.state.panels.left_controls {
                 SidePanel::left("controls")
                     .resizable(true)
                     .default_width(LEFT_PANEL_WIDTH)
                     .width_range(SIDE_PANEL_RANGE)
-                    .show(ctx, |ui| panels::controls(ui, ds, &mut self.state));
+                    .show(ctx, |ui| panels::controls(ui, ds, &mut self.state, &mut actions));
             }
             if self.state.panels.right_inspector {
                 SidePanel::right("inspector")
@@ -411,13 +167,13 @@ impl eframe::App for SmorgasprotApp {
             let backend = self.config.rendering.backend;
             let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
             CentralPanel::default().show(ctx, |ui| {
-                self.last_viewport_rect = Some(ui.max_rect());
+                self.exporter.viewport_rect = Some(ui.max_rect());
                 viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
             });
         } else {
             let loading = self.jobs.is_busy();
             CentralPanel::default().show(ctx, |ui| {
-                panels::welcome::show(ui, loading, &mut actions);
+                panels::welcome::show(ui, loading, &mut self.state, &mut actions);
             });
         }
 
@@ -438,13 +194,23 @@ impl eframe::App for SmorgasprotApp {
                 &mut actions,
             );
         }
+        if self.state.panels.console {
+            panels::console::show(ctx, &mut self.state);
+        }
+        panels::fetch_dialog::show(ctx, &mut self.state, &mut actions);
+        panels::drop_overlay::show(ctx, &self.state);
 
         for action in actions {
-            self.apply(action, ctx, now);
+            self.apply(action, ctx);
+        }
+
+        // Wake for the status-bar banner to expire.
+        if let Some(remaining) = self.state.console.banner_remaining_s(self.state.view_params.status.lifetime_s) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
         }
 
         // Schedule wake-up if a panel scheduled a debounced remesh during this frame.
-        for ds in &mut self.datasets {
+        for ds in self.workspace.datasets_mut() {
             if let Some(rem) = ds.poll_draw_surface_remesh(now) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(rem));
             }

@@ -1,63 +1,207 @@
-//! Background work for expensive loads (parsing, interface mapping, surface meshing).
-//! Native builds run each job on a thread; wasm has no threads, so a job runs on the UI thread
-//! one frame after it's queued, letting its label paint before the work blocks.
+//! Jobs: work whose result arrives on a later frame. The queue tracks what is in flight (for the
+//! status bar), lets the user cancel it, and hands finished results to the app.
+//!
+//! How a job runs is up to its starter. [`JobQueue::spawn`] runs CPU work on a thread natively;
+//! wasm has no threads, so it runs on the UI thread one frame after it's queued, letting its label
+//! paint before the work blocks. [`JobQueue::spawn_with`] completes whenever something external
+//! does (a download, a browser file picker). Either way the result comes back through a channel.
+//!
+//! Cancellation is cooperative: [`JobQueue::cancel`] drops the job at once, discarding any later
+//! result, and flags its [`CancelToken`] so the work can stop at its next checkpoint.
 
-use crate::dataset::ViewerDataset;
+use crate::action::JobAction;
+use crate::console::Console;
+use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
+use crate::files::InputFile;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::Duration;
 
-/// Result of a finished job, applied to the workspace by the app.
+/// Result of a finished job, applied by the app.
 pub enum JobOutput {
-    /// Newly opened structures, replacing the workspace, plus how long the load took.
+    /// A newly opened structure, plus how long the load took.
     Opened { datasets: Vec<ViewerDataset>, elapsed: Duration },
+    /// A computed interface for the dataset with instance id `dataset`.
+    InterfaceBuilt { dataset: u64, target: InterfaceTarget, interface: Box<InterfaceViewData> },
+    /// A file chosen in the browser's file picker, or `None` if the picker was dismissed.
+    Picked(Option<InputFile>),
 }
 
 /// A unit of background work; `Err` carries a user-facing message.
 pub type JobResult = Result<JobOutput, String>;
 
+/// Identifies a job for cancellation.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JobId(u64);
+
+/// What a job does, so related jobs can be cancelled together.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    /// Loading a structure; only one structure is open at a time, so a new load replaces any other.
+    Load,
+    /// Computing an interface for an open dataset.
+    Interface,
+    /// Waiting on a file picker.
+    Pick,
+}
+
+/// Set when the user cancels; work checks it between stages.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// `Err` once cancelled, for `?` at checkpoints; the message is never shown, since a cancelled
+    /// job's result is discarded.
+    pub fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() { Err("cancelled".to_owned()) } else { Ok(()) }
+    }
+
+    fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Delivers a [`JobQueue::spawn_with`] job's result, from any thread or callback, and wakes the UI.
+pub struct Completer {
+    tx: Sender<JobResult>,
+    ctx: egui::Context,
+    pub cancel: CancelToken,
+}
+
+impl Completer {
+    pub fn finish(self, result: JobResult) {
+        // The receiver is gone if the job was cancelled or the app closed; nothing to do then.
+        let _ = self.tx.send(result);
+        self.ctx.request_repaint();
+    }
+}
+
 struct Job {
+    id: JobId,
+    kind: JobKind,
     label: String,
-    #[cfg(not(target_arch = "wasm32"))]
-    rx: std::sync::mpsc::Receiver<JobResult>,
+    cancel: CancelToken,
+    rx: Receiver<JobResult>,
+    /// wasm CPU work waiting for its first poll, so its label paints before it blocks.
     #[cfg(target_arch = "wasm32")]
-    work: Option<Box<dyn FnOnce() -> JobResult>>,
-    #[cfg(target_arch = "wasm32")]
-    polled: bool,
+    deferred: Option<(Box<dyn FnOnce() -> JobResult>, Completer)>,
+}
+
+/// A job in flight, as shown in the status bar.
+pub struct RunningJob<'a> {
+    pub id: JobId,
+    pub label: &'a str,
 }
 
 /// Jobs in flight; poll once per frame.
 #[derive(Default)]
 pub struct JobQueue {
     jobs: Vec<Job>,
+    next_id: u64,
 }
 
 impl JobQueue {
-    /// Starts `work` and wakes the UI when it finishes; `label` is shown while it runs.
-    pub fn spawn(&mut self, ctx: &egui::Context, label: impl Into<String>, work: impl FnOnce() -> JobResult + Send + 'static) {
-        let label = label.into();
+    /// Runs CPU-bound `work` off the UI where possible; `label` shows while it runs.
+    pub fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        kind: JobKind,
+        label: impl Into<String>,
+        work: impl FnOnce(&CancelToken) -> JobResult + Send + 'static,
+    ) -> JobId {
+        let (job, completer) = self.prepare(ctx, kind, label.into());
+        let id = job.id;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let ctx = ctx.clone();
             std::thread::spawn(move || {
-                // The receiver may be gone if the app closed; nothing to do then.
-                let _ = tx.send(work());
-                ctx.request_repaint();
+                let result = work(&completer.cancel);
+                completer.finish(result);
             });
-            self.jobs.push(Job { label, rx });
+            self.jobs.push(job);
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let mut job = job;
+            let cancel = completer.cancel.clone();
+            job.deferred = Some((Box::new(move || work(&cancel)), completer));
             ctx.request_repaint();
-            self.jobs.push(Job { label, work: Some(Box::new(work)), polled: false });
+            self.jobs.push(job);
+        }
+        id
+    }
+
+    /// Starts a job that `start` completes later through its [`Completer`] (e.g. from a network
+    /// callback); `label` shows until then.
+    pub fn spawn_with(
+        &mut self,
+        ctx: &egui::Context,
+        kind: JobKind,
+        label: impl Into<String>,
+        start: impl FnOnce(Completer),
+    ) -> JobId {
+        let (job, completer) = self.prepare(ctx, kind, label.into());
+        let id = job.id;
+        self.jobs.push(job);
+        start(completer);
+        id
+    }
+
+    fn prepare(&mut self, ctx: &egui::Context, kind: JobKind, label: String) -> (Job, Completer) {
+        let id = JobId(self.next_id);
+        self.next_id += 1;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancelToken::default();
+        let job = Job {
+            id,
+            kind,
+            label,
+            cancel: cancel.clone(),
+            rx,
+            #[cfg(target_arch = "wasm32")]
+            deferred: None,
+        };
+        (job, Completer { tx, ctx: ctx.clone(), cancel })
+    }
+
+    pub fn apply(&mut self, action: JobAction, console: &mut Console) {
+        match action {
+            JobAction::Cancel(id) => {
+                if let Some(label) = self.cancel(id) {
+                    console.info(format!("Cancelled: {label}"));
+                }
+            }
         }
     }
 
-    /// Removes and returns every finished job as `(label, result)`.
-    pub fn poll(&mut self) -> Vec<(String, JobResult)> {
+    /// Cancels job `id`, returning its label if it was still running.
+    pub fn cancel(&mut self, id: JobId) -> Option<String> {
+        let index = self.jobs.iter().position(|j| j.id == id)?;
+        let job = self.jobs.remove(index);
+        job.cancel.cancel();
+        Some(job.label)
+    }
+
+    /// Cancels every running job of `kind`.
+    pub fn cancel_kind(&mut self, kind: JobKind) {
+        self.jobs.retain(|job| {
+            if job.kind == kind {
+                job.cancel.cancel();
+            }
+            job.kind != kind
+        });
+    }
+
+    /// Removes and returns every finished job's result.
+    pub fn poll(&mut self) -> Vec<JobResult> {
         let mut done = Vec::new();
         self.jobs.retain_mut(|job| match job.try_take() {
             Some(result) => {
-                done.push((job.label.clone(), result));
+                done.push(result);
                 false
             }
             None => true,
@@ -65,9 +209,9 @@ impl JobQueue {
         done
     }
 
-    /// Labels of jobs still running (for the status bar).
-    pub fn running(&self) -> impl Iterator<Item = &str> {
-        self.jobs.iter().map(|j| j.label.as_str())
+    /// Jobs still running, oldest first.
+    pub fn running(&self) -> impl Iterator<Item = RunningJob<'_>> {
+        self.jobs.iter().map(|j| RunningJob { id: j.id, label: &j.label })
     }
 
     pub fn is_busy(&self) -> bool {
@@ -76,9 +220,12 @@ impl JobQueue {
 }
 
 impl Job {
-    #[cfg(not(target_arch = "wasm32"))]
     fn try_take(&mut self) -> Option<JobResult> {
-        use std::sync::mpsc::TryRecvError;
+        #[cfg(target_arch = "wasm32")]
+        if let Some((work, completer)) = self.deferred.take() {
+            // Runs on the poll after queueing (see `spawn`), then delivers like any other job.
+            completer.finish(work());
+        }
         match self.rx.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -86,13 +233,72 @@ impl Job {
             Err(TryRecvError::Disconnected) => Some(Err(format!("{} failed unexpectedly", self.label))),
         }
     }
+}
 
-    /// Skips the first poll: `poll` runs before panels draw, so the job's label shows for one frame first.
-    #[cfg(target_arch = "wasm32")]
-    fn try_take(&mut self) -> Option<JobResult> {
-        if !std::mem::replace(&mut self.polled, true) {
-            return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opened() -> JobResult {
+        Ok(JobOutput::Opened { datasets: Vec::new(), elapsed: Duration::ZERO })
+    }
+
+    fn wait_for(queue: &mut JobQueue) -> Vec<JobResult> {
+        for _ in 0..200 {
+            let done = queue.poll();
+            if !done.is_empty() {
+                return done;
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
-        self.work.take().map(|work| work())
+        Vec::new()
+    }
+
+    #[test]
+    fn spawned_work_completes() {
+        let ctx = egui::Context::default();
+        let mut queue = JobQueue::default();
+        queue.spawn(&ctx, JobKind::Load, "work", |_| opened());
+        assert_eq!(wait_for(&mut queue).len(), 1);
+        assert!(!queue.is_busy());
+    }
+
+    #[test]
+    fn cancelling_discards_the_result_and_signals_the_work() {
+        let ctx = egui::Context::default();
+        let mut queue = JobQueue::default();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let id = queue.spawn(&ctx, JobKind::Load, "slow", move |cancel| {
+            while !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            seen_tx.send(()).unwrap();
+            opened()
+        });
+        assert_eq!(queue.cancel(id).as_deref(), Some("slow"));
+        assert!(!queue.is_busy());
+        seen_rx.recv_timeout(Duration::from_secs(2)).expect("work saw the cancellation");
+        assert!(queue.poll().is_empty());
+    }
+
+    #[test]
+    fn spawn_with_completes_from_a_callback() {
+        let ctx = egui::Context::default();
+        let mut queue = JobQueue::default();
+        let mut stash = None;
+        queue.spawn_with(&ctx, JobKind::Load, "external", |completer| stash = Some(completer));
+        assert!(queue.poll().is_empty());
+        stash.unwrap().finish(opened());
+        assert_eq!(queue.poll().len(), 1);
+    }
+
+    #[test]
+    fn cancel_kind_clears_matching_jobs() {
+        let ctx = egui::Context::default();
+        let mut queue = JobQueue::default();
+        queue.spawn_with(&ctx, JobKind::Load, "a", |_| {});
+        queue.spawn_with(&ctx, JobKind::Load, "b", |_| {});
+        queue.cancel_kind(JobKind::Load);
+        assert!(!queue.is_busy());
     }
 }

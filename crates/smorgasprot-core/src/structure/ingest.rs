@@ -126,8 +126,26 @@ fn parse_structure_text(
     let (pdb, _errors) = pdbtbx::ReadOptions::default()
         .set_format(pdb_format)
         .read_raw(std::io::BufReader::new(text.as_bytes()))
-        .map_err(|errs| format!("Failed to open {name}: {errs:?}"))?;
+        .map_err(|errs| format!("Failed to open {name}: {}", summarize_errors(&errs)))?;
     Ok(pdb)
+}
+
+/// The first parse error (its leading lines) plus how many followed. A damaged file can yield
+/// thousands of errors, and the first is the one to act on.
+fn summarize_errors(errors: &[pdbtbx::PDBError]) -> String {
+    const MAX_LINES: usize = 6;
+    let Some(first) = errors.first() else {
+        return "unknown parse error".to_owned();
+    };
+    let first = first.to_string();
+    let mut summary: String = first.lines().take(MAX_LINES).collect::<Vec<_>>().join("\n");
+    if first.lines().count() > MAX_LINES {
+        summary.push_str("\n…");
+    }
+    if errors.len() > 1 {
+        summary.push_str(&format!("\n(and {} more errors)", errors.len() - 1));
+    }
+    summary
 }
 
 /// Converts the first model into a [`Structure`], dropping solvent, buffer components and

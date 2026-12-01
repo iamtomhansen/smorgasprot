@@ -1,7 +1,9 @@
 //! App-wide configuration persistence, path resolution, and mtime hot-reload watcher.
 //! Stores rendering, view, and analysis settings in RON while keeping session state separate.
 
-use crate::state::{RenderingSettings, ViewParams};
+use crate::action::ConfigAction;
+use crate::fetch::FetchParams;
+use crate::state::{RenderingSettings, UiState, ViewParams};
 use serde::{Deserialize, Serialize};
 use smorgasprot_core::params::AnalysisParams;
 use std::path::{Path, PathBuf};
@@ -22,6 +24,7 @@ pub struct AppConfig {
     pub rendering: RenderingSettings,
     pub view: ViewParams,
     pub analysis: AnalysisParams,
+    pub fetch: FetchParams,
 }
 
 /// Startup config load outcome, carrying the resolved target path and any non-fatal warning.
@@ -112,6 +115,76 @@ impl AppConfig {
             })
         }
     }
+}
+
+/// Handles a [`ConfigAction`] against the config file at `watcher`'s path.
+pub fn apply(action: ConfigAction, config: &mut AppConfig, watcher: &mut ConfigWatcher, state: &mut UiState) {
+    let path = watcher.path().map(Path::to_path_buf);
+    match action {
+        ConfigAction::Save => {
+            config.view = state.view_params.clone();
+            let Some(path) = path else {
+                state.console.warning("No config path available.");
+                return;
+            };
+            match config.save_to(&path) {
+                Ok(()) => {
+                    watcher.record_synced();
+                    state.console.success(format!("Saved config to {}", path.display()));
+                }
+                Err(err) => state.console.error(err),
+            }
+        }
+        ConfigAction::Reload => {
+            let Some(path) = path else {
+                state.console.warning("No config path available.");
+                return;
+            };
+            match AppConfig::reload_from(&path) {
+                Ok(cfg) => {
+                    adopt(cfg, config, state);
+                    watcher.record_synced();
+                    state.console.info(format!("Reloaded {}", path.display()));
+                }
+                Err(err) => state.console.warning(err),
+            }
+        }
+        ConfigAction::Reset => {
+            let defaults = AppConfig::default();
+            adopt(defaults.clone(), config, state);
+            let Some(path) = path else {
+                state.console.info("Reset preferences to defaults.");
+                return;
+            };
+            match defaults.save_to(&path) {
+                Ok(()) => {
+                    watcher.record_synced();
+                    state.console.success(format!("Reset config to defaults ({})", path.display()));
+                }
+                Err(err) => state.console.error(err),
+            }
+        }
+    }
+}
+
+/// Polls the config file for external edits, adopting them; returns seconds until the next poll.
+pub fn poll(now: f64, config: &mut AppConfig, watcher: &mut ConfigWatcher, state: &mut UiState) -> Option<f64> {
+    let interval_s = state.view_params.config.poll_interval_s;
+    match watcher.poll(now, interval_s) {
+        Some(ConfigPollEvent::Reloaded(cfg)) => {
+            adopt(cfg, config, state);
+            state.console.info("Reloaded config from disk.");
+        }
+        Some(ConfigPollEvent::Warning(err)) => state.console.warning(err),
+        None => {}
+    }
+    watcher.next_poll_delay_s(now, state.view_params.config.poll_interval_s)
+}
+
+/// Makes `cfg` the live config, including the view parameters the UI reads.
+fn adopt(cfg: AppConfig, config: &mut AppConfig, state: &mut UiState) {
+    state.view_params = cfg.view.clone();
+    *config = cfg;
 }
 
 /// Resolves the active config path: `--config`, else existing `./smorgasprot.ron`, else XDG/HOME config.

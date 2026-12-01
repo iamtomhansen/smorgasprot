@@ -1,6 +1,9 @@
 //! Principle UI panels: side, top, and bottom surrounding the viewport.
 
 mod cartography_controls;
+pub mod console;
+pub mod drop_overlay;
+pub mod fetch_dialog;
 mod garnish_controls;
 mod inspector;
 pub mod preferences;
@@ -10,14 +13,15 @@ pub mod top_bar;
 pub mod welcome;
 mod widgets;
 
+use crate::action::Action;
 use crate::dataset::ViewerDataset;
 use crate::state::{UiState, WorkspaceTab};
 use egui::{ScrollArea, Ui};
 
 /// Left-hand controls for the active workspace tab.
-pub fn controls(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
+pub fn controls(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &mut Vec<Action>) {
     ScrollArea::vertical().show(ui, |ui| match state.active_tab {
-        WorkspaceTab::Slice => slice_controls::show(ui, ds, state),
+        WorkspaceTab::Slice => slice_controls::show(ui, ds, state, actions),
         WorkspaceTab::Cartography => cartography_controls::show(ui, ds, state),
         WorkspaceTab::Garnish => garnish_controls::show(ui, ds, state),
     });

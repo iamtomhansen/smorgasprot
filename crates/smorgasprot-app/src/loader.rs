@@ -1,8 +1,11 @@
 //! Turns a structure file plus chain grouping into a render-ready `ViewerDataset`.
 //! Runs the full core pipeline (parse → group → interface map → surfaces); expensive, call once per load.
 
+use crate::action::LoadAction;
+use crate::console::Console;
 use crate::dataset::ViewerDataset;
-use crate::files::InputFile;
+use crate::files::{FileKind, InputFile};
+use crate::jobs::{CancelToken, JobKind, JobOutput, JobQueue};
 use smorgasprot_core::{AnalysisParams, interface::InterfacePartition};
 use smorgasprot_core::structure::{ChainName, Structure, load_structure_from_bytes};
 
@@ -121,18 +124,105 @@ pub struct Loaded {
     pub complex: Structure,
 }
 
-/// Loads every file as a bare 3D complex, in order; stops at the first failure.
-pub fn load_files(files: Vec<InputFile>, params: &AnalysisParams) -> Result<Vec<Loaded>, String> {
-    files.into_iter().map(|file| load(&DatasetSpec::bare(file), params)).collect()
+/// Handles a [`LoadAction`]. Each load runs as a background job whose result replaces the
+/// workspace.
+pub fn apply(
+    action: LoadAction,
+    ctx: &egui::Context,
+    jobs: &mut JobQueue,
+    analysis: &AnalysisParams,
+    console: &mut Console,
+) {
+    match action {
+        LoadAction::OpenDialog => open_dialog(ctx, jobs, analysis),
+        LoadAction::FetchPdb(ids) => {
+            let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            console.info(format!("Fetching from the PDB is not available yet (requested {}).", ids.join(", ")));
+        }
+        LoadAction::Files(files) => {
+            // One structure is open at a time until the scene builder lands.
+            let (mut structures, others): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|f| f.kind() == FileKind::Structure);
+            if structures.is_empty() {
+                if !others.is_empty() {
+                    console.warning(
+                        "Only PDB/mmCIF structure files can be opened here (session files aren't supported yet).",
+                    );
+                }
+                return;
+            }
+            let file = structures.remove(0);
+            let skipped: Vec<String> = structures.iter().chain(&others).map(|f| f.name.clone()).collect();
+            if !skipped.is_empty() {
+                console.warning(format!(
+                    "Opening {}; one file can be open at a time, so {} was ignored.",
+                    file.name,
+                    skipped.join(", ")
+                ));
+            }
+            spawn_file(ctx, jobs, file, analysis);
+        }
+        LoadAction::Example(spec) => spawn_load(ctx, jobs, spec, analysis),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, analysis: &AnalysisParams) {
+    if let Some(file) = crate::files::dialogs::pick_structure() {
+        spawn_file(ctx, jobs, file, analysis);
+    }
+}
+
+/// The browser's picker resolves asynchronously, so it runs as a job that delivers the chosen file
+/// (`JobOutput::Picked`) for loading. Some browsers never report a dismissed picker; the job's
+/// Cancel button covers that.
+#[cfg(target_arch = "wasm32")]
+fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisParams) {
+    jobs.cancel_kind(JobKind::Pick);
+    jobs.spawn_with(ctx, JobKind::Pick, "Choosing a file…", |completer| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .add_filter("PDB / mmCIF", crate::files::STRUCTURE_EXTENSIONS)
+                .pick_file()
+                .await;
+            let file = match picked {
+                Some(handle) => Some(InputFile::from_bytes(handle.file_name(), handle.read().await.into())),
+                None => None,
+            };
+            completer.finish(Ok(JobOutput::Picked(file)));
+        });
+    });
+}
+
+/// Spawns a background load of `file` as a bare complex.
+fn spawn_file(ctx: &egui::Context, jobs: &mut JobQueue, file: InputFile, analysis: &AnalysisParams) {
+    spawn_load(ctx, jobs, DatasetSpec::bare(file), analysis);
+}
+
+/// Spawns a background load of `spec`, replacing any load still in flight (one structure is open
+/// at a time); interface builds for the outgoing structure are cancelled too.
+fn spawn_load(ctx: &egui::Context, jobs: &mut JobQueue, spec: DatasetSpec, analysis: &AnalysisParams) {
+    jobs.cancel_kind(JobKind::Load);
+    jobs.cancel_kind(JobKind::Interface);
+    let analysis = analysis.clone();
+    let label = format!("Loading {}…", spec.file.name);
+    jobs.spawn(ctx, JobKind::Load, label, move |cancel| {
+        let started = web_time::Instant::now();
+        let loaded = load(&spec, &analysis, cancel)?;
+        Ok(JobOutput::Opened { datasets: vec![loaded.dataset], elapsed: started.elapsed() })
+    });
 }
 
 /// Parses, groups, maps, and meshes one structure.
 /// If no interface chains are requested (or the requested chains form no interface, e.g. a monomer),
-/// loads the structure as a bare 3D complex with zero interfaces.
-pub fn load(spec: &DatasetSpec, params: &AnalysisParams) -> Result<Loaded, String> {
+/// loads the structure as a bare 3D complex with zero interfaces. Stops between stages once
+/// `cancel` is set.
+pub fn load(spec: &DatasetSpec, params: &AnalysisParams, cancel: &CancelToken) -> Result<Loaded, String> {
     let bytes = spec.file.read()?;
+    cancel.check()?;
     let complex = load_structure_from_bytes(&spec.file.name, &bytes, &params.dssp)
         .map_err(|e| format!("Failed to load {}: {e}", spec.file.display_name()))?;
+    cancel.check()?;
     let partitions = if spec.group_a_chains.is_empty() || spec.group_b_chains.is_empty() {
         Vec::new()
     } else {
@@ -148,7 +238,10 @@ pub fn load(spec: &DatasetSpec, params: &AnalysisParams) -> Result<Loaded, Strin
 
     let dataset = match ViewerDataset::new(&spec.id, &spec.title, &complex, partitions, params) {
         Ok(ds) => ds,
-        Err(_) => ViewerDataset::new(&spec.id, &spec.title, &complex, Vec::new(), params)?,
+        Err(_) => {
+            cancel.check()?;
+            ViewerDataset::new(&spec.id, &spec.title, &complex, Vec::new(), params)?
+        }
     };
     Ok(Loaded { dataset, complex })
 }

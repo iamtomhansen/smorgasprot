@@ -30,6 +30,7 @@ pub use view_params::{
 };
 
 use crate::camera::CameraState;
+use crate::console::Console;
 use crate::style::Palette;
 use serde::{Deserialize, Serialize};
 use smorgasprot_core::structure::{AtomIdx, ChainIdx, ResidueIdx};
@@ -60,6 +61,7 @@ pub struct PanelVisibility {
     pub right_inspector: bool,
     pub status_bar: bool,
     pub preferences: bool,
+    pub console: bool,
 }
 
 impl Default for PanelVisibility {
@@ -69,6 +71,7 @@ impl Default for PanelVisibility {
             right_inspector: true,
             status_bar: true,
             preferences: false,
+            console: false,
         }
     }
 }
@@ -85,6 +88,16 @@ pub struct UiState {
     pub selection: Selection,
     pub view_params: ViewParams,
     pub palette: Palette,
+    /// Messages from handlers and panels; the status bar shows the newest.
+    pub console: Console,
+    pub dialogs: Dialogs,
+}
+
+/// Modal-style dialogs; each is `Some` with its in-progress input while open.
+#[derive(Clone, Debug, Default)]
+pub struct Dialogs {
+    /// Text typed into the Fetch from PDB dialog.
+    pub fetch_pdb: Option<String>,
 }
 
 impl Default for UiState {
@@ -99,6 +112,8 @@ impl Default for UiState {
             selection: Selection::default(),
             view_params: ViewParams::default(),
             palette: Palette::load_default(),
+            console: Console::default(),
+            dialogs: Dialogs::default(),
         }
     }
 }

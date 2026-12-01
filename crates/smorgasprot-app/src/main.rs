@@ -241,7 +241,7 @@ Options:
         let mut complexes = HashMap::new();
         for spec in specs {
             println!("Loading {} ...", spec.title);
-            let loaded = loader::load(spec, analysis)?;
+            let loaded = loader::load(spec, analysis, &smorgasprot_app::jobs::CancelToken::default())?;
             let s = loaded.dataset.active_stats();
             let (a_at, a_ter, b_at, b_ter) = s.map_or((0, 0, 0, 0), |s| (s.side_a_atoms, s.side_a_territories, s.side_b_atoms, s.side_b_territories));
             println!(

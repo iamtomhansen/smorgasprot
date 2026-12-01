@@ -84,25 +84,22 @@ pub fn is_hovering_files(ctx: &egui::Context) -> bool {
     ctx.input(|i| !i.raw.hovered_files.is_empty())
 }
 
+/// Extensions offered by structure file pickers (`gz` because filters match only the last one).
+pub const STRUCTURE_EXTENSIONS: &[&str] = &["pdb", "pdb1", "ent", "cif", "mmcif", "gz"];
+
 /// Native file dialogs; they block the UI thread while open, which is acceptable for modal pickers.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs {
-    use super::{FILE_SUFFIX, InputFile};
+    use super::{FILE_SUFFIX, InputFile, STRUCTURE_EXTENSIONS};
     use std::path::PathBuf;
 
-    /// Extensions offered by the Open Structure dialog (`gz` because filters match only the last one).
-    const STRUCTURE_EXTENSIONS: &[&str] = &["pdb", "pdb1", "ent", "cif", "mmcif", "gz"];
-
-    pub fn pick_structures() -> Vec<InputFile> {
+    pub fn pick_structure() -> Option<InputFile> {
         rfd::FileDialog::new()
             .set_title("Open Structure")
             .add_filter("PDB / mmCIF", STRUCTURE_EXTENSIONS)
             .add_filter("All files", &["*"])
-            .pick_files()
-            .unwrap_or_default()
-            .into_iter()
+            .pick_file()
             .map(|p| InputFile::from_path(p.to_string_lossy().into_owned()))
-            .collect()
     }
 
     pub fn pick_session() -> Option<InputFile> {

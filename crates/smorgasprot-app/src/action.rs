@@ -1,25 +1,80 @@
-//! App-level commands emitted by UI panels and applied once per frame by `SmorgasprotApp`.
+//! App-level commands emitted by UI panels and applied once per frame by `SmorgasprotApp`,
+//! grouped by the domain whose module handles them.
 
-/// Commands queued by panels during frame layout and executed by the top-level app.
+use crate::fetch::PdbId;
+use crate::dataset::InterfaceTarget;
+use crate::files::InputFile;
+use crate::jobs::JobId;
+use smorgasprot_core::interface::InterfacePartition;
+use crate::loader::DatasetSpec;
+
+/// Commands queued by panels during frame layout; the app routes each group to its handler.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Switch the active dataset (clears selection).
-    SelectDataset(usize),
-    /// Open one or more structure files via a native file dialog.
-    #[cfg(not(target_arch = "wasm32"))]
-    OpenFileDialog,
+    /// Handled by [`crate::workspace::Workspace::apply`].
+    Workspace(WorkspaceAction),
+    /// Handled by [`crate::workspace::Workspace::build_interface`].
+    Interface(InterfaceAction),
+    /// Handled by [`crate::loader::apply`].
+    Load(LoadAction),
+    /// Handled by [`crate::export::Exporter::apply`].
+    Export(ExportAction),
+    /// Handled by [`crate::config::apply`].
+    Config(ConfigAction),
+    /// Handled by [`crate::jobs::JobQueue::apply`].
+    Jobs(JobAction),
+}
+
+/// Control of running background jobs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JobAction {
+    /// Stop job `JobId`, discarding its result.
+    Cancel(JobId),
+}
+
+/// Changes to the set of open datasets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WorkspaceAction {
+    /// Close the active dataset; closing the last returns to the welcome panel.
+    CloseActive,
+}
+
+/// Changes to the active dataset's interfaces; builds run as background jobs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InterfaceAction {
+    /// Compute `partition` and add it as a new interface or replace an existing one.
+    Build { target: InterfaceTarget, partition: InterfacePartition },
+}
+
+/// Ways of bringing structures in; each load runs as a background job.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadAction {
+    /// Open a structure file via the native file dialog or the browser's file picker.
+    OpenDialog,
+    /// Fetch entries from the PDB.
+    FetchPdb(Vec<PdbId>),
+    /// Load files already in hand (e.g. dropped onto the window).
+    Files(Vec<InputFile>),
     /// Load a bundled example structure with its pre-set interface partition.
-    LoadExample(crate::loader::DatasetSpec),
+    Example(DatasetSpec),
+}
+
+/// Writing the current view or report out of the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExportAction {
     /// Capture and save the active viewport as a PNG image.
-    ExportPng,
+    Png,
     /// Write the standalone HTML report for all datasets.
-    ExportHtml,
-    /// Dismiss the current status-bar message.
-    DismissStatus,
+    Html,
+}
+
+/// App-wide preferences on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ConfigAction {
     /// Persist app-wide preferences to the resolved config file.
-    SaveConfig,
+    Save,
     /// Reload app-wide preferences from disk.
-    ReloadConfig,
+    Reload,
     /// Reset app-wide preferences to compiled defaults and overwrite the config file.
-    ResetConfig,
+    Reset,
 }

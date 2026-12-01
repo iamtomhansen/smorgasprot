@@ -476,41 +476,95 @@ pub fn param_group_controls(
     visitor.changed
 }
 
-struct DefaultCollector(Vec<ParamDefault>);
+/// A field's value to compare and reset against: a compiled default, or a baseline group's
+/// current value (owned, since a baseline's text is not `'static`).
+#[derive(Clone)]
+enum Baseline {
+    Value(ParamDefault),
+    Text(String),
+}
+
+impl Baseline {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Value(ParamDefault::Text(t)) => Some(t),
+            Self::Text(t) => Some(t),
+            Self::Value(_) => None,
+        }
+    }
+}
+
+struct DefaultCollector(Vec<Baseline>);
 
 impl ParamVisitor for DefaultCollector {
     fn visit_f32(&mut self, _meta: &ParamMeta, value: &mut f32) {
-        self.0.push(ParamDefault::F32(*value));
+        self.0.push(Baseline::Value(ParamDefault::F32(*value)));
     }
 
     fn visit_usize(&mut self, _meta: &ParamMeta, value: &mut usize) {
-        self.0.push(ParamDefault::Usize(*value));
+        self.0.push(Baseline::Value(ParamDefault::Usize(*value)));
     }
 
     fn visit_bool(&mut self, _meta: &ParamMeta, value: &mut bool) {
-        self.0.push(ParamDefault::Bool(*value));
+        self.0.push(Baseline::Value(ParamDefault::Bool(*value)));
     }
 
     fn visit_choice(&mut self, _meta: &ParamMeta, _options: &'static [ChoiceOption], selected: &mut usize) {
-        self.0.push(ParamDefault::Choice(*selected));
+        self.0.push(Baseline::Value(ParamDefault::Choice(*selected)));
+    }
+
+    fn visit_string(&mut self, _meta: &ParamMeta, value: &mut String) {
+        self.0.push(Baseline::Text(value.clone()));
+    }
+
+    fn visit_path(&mut self, _meta: &ParamMeta, value: &mut std::path::PathBuf) {
+        self.0.push(Baseline::Text(value.to_string_lossy().into_owned()));
     }
 }
 
 struct PopoverParamEditor<'a> {
     ui: &'a mut Ui,
-    defaults: Option<&'a [ParamDefault]>,
+    defaults: Option<&'a [Baseline]>,
     cursor: usize,
     changed: bool,
 }
 
 impl PopoverParamEditor<'_> {
-    fn next_default(&mut self, meta: &ParamMeta) -> ParamDefault {
-        let d = self
+    fn next_baseline(&mut self, meta: &ParamMeta) -> Baseline {
+        let b = self
             .defaults
-            .and_then(|list| list.get(self.cursor).copied())
-            .unwrap_or(meta.default);
+            .and_then(|list| list.get(self.cursor).cloned())
+            .unwrap_or(Baseline::Value(meta.default));
         self.cursor += 1;
-        d
+        b
+    }
+
+    /// The baseline as a scalar default; text fields use [`Self::next_baseline`] directly.
+    fn next_default(&mut self, meta: &ParamMeta) -> ParamDefault {
+        match self.next_baseline(meta) {
+            Baseline::Value(d) => d,
+            Baseline::Text(_) => meta.default,
+        }
+    }
+
+    /// A single-line text field with reset; returns the edited text if it changed.
+    fn text_field(&mut self, meta: &ParamMeta, current: &str, hint: &str) -> Option<String> {
+        let baseline = self.next_baseline(meta);
+        let target = baseline.text().unwrap_or("").to_owned();
+        let mut edited = None;
+        if self.field_header(meta, current == target) {
+            edited = Some(target);
+        }
+        let mut text = edited.clone().unwrap_or_else(|| current.to_owned());
+        let resp = self.ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint));
+        if resp.changed() {
+            edited = Some(text);
+        }
+        if edited.is_some() {
+            self.changed = true;
+        }
+        self.ui.add_space(2.0);
+        edited
     }
 
     fn field_header(&mut self, meta: &ParamMeta, is_default: bool) -> bool {
@@ -628,5 +682,18 @@ impl ParamVisitor for PopoverParamEditor<'_> {
             self.changed = true;
         }
         self.finish_field(resp.response);
+    }
+
+    fn visit_string(&mut self, meta: &ParamMeta, value: &mut String) {
+        if let Some(text) = self.text_field(meta, &value.clone(), "") {
+            *value = text;
+        }
+    }
+
+    fn visit_path(&mut self, meta: &ParamMeta, value: &mut std::path::PathBuf) {
+        let current = value.to_string_lossy().into_owned();
+        if let Some(text) = self.text_field(meta, &current, "not set") {
+            *value = text.into();
+        }
     }
 }

@@ -48,27 +48,32 @@ smorgasprot/
     └── smorgasprot-app/src/
         ├── main.rs               Native CLI: load, then GUI / --export-html / --serve
         ├── lib.rs                Module map and layering
-        ├── app.rs                SmorgasprotApp: frame loop, panel layout, Action dispatch
+        ├── app.rs                SmorgasprotApp: frame loop, panel layout, routes each Action group to its domain handler
         ├── camera.rs             Orbit camera, ViewAxis snapping
+        ├── workspace.rs          Workspace: the open ViewerDatasets and which is active (handles WorkspaceAction; runs InterfaceAction builds as jobs and installs their results)
         ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot — frozen JSON contract)
         ├── render_policy.rs      Display defaults for a freshly loaded dataset (tessellation preset, face culling), as a pure function of atom count
-        ├── loader.rs             Load pipeline (parse → partition → map → meshes), built-in examples
-        ├── jobs.rs               Background jobs (threads natively; on wasm, inline one frame after queueing)
+        ├── loader.rs             Load pipeline (parse → partition → map → meshes), built-in examples; handles LoadAction
+        ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
+        ├── fetch.rs              PDB entry IDs (classic and extended) and FetchParams (server, download folder, local mirror); downloading not yet wired
         ├── persistence.rs        config.rs (preferences), session.rs (session files) — drafted, not yet wired into lib.rs
-        ├── action.rs             Action: app-level commands queued by panels
-        ├── status.rs             StatusMessage: status-bar notifications with expiry
+        ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
+        ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
+        ├── console.rs            Console: timestamped message log; the status bar shows the newest entry
         ├── state.rs              UiState; options, tween, view_params
         ├── style.rs              palette, lenses, sizing
-        ├── panels.rs             top_bar, status_bar, complex/interface controls, inspector, widgets
+        ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile widget
+        ├── panels.rs             top_bar, status_bar, console, fetch_dialog, welcome, complex/interface controls, inspector, widgets
         │                         (panels/parameters.rs is drafted but not yet wired into panels.rs)
         ├── viewport.rs           Input, picking, scene dispatch; complex_scene, interface_scene, gizmo, grid, draw_list, plane_space, gpu_surface
-        └── export.rs             html.rs + template.html (frozen viewer), server.rs (--serve)
+        └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG), html.rs + template.html (frozen viewer), server.rs (--serve)
 ```
 
 Modules use the `foo.rs` + `foo/` layout (no `mod.rs`).
 
-There is deliberately **one** type for "a loaded structure": `dataset::ViewerDataset`. It
+There is deliberately **one** type for "a loaded structure": `dataset::ViewerDataset`
+(`workspace::Workspace` only holds the open ones and tracks the active one). It
 owns the source `Structure`, every computed `InterfaceViewData`, and the
 analysis params that produced them. Editing chain-to-group membership goes through
 `InterfacePartition` (via `ViewerDataset::add_interface`/`replace_interface`/`remove_interface`), not a separate
@@ -124,13 +129,13 @@ before the window opens.
 
 ## App architecture
 
-Dependency order, low to high: `camera`, `state` → `render_policy` → `dataset` → `style` → `panels`, `viewport` → `app`. `loader`, `jobs`, `files`, `persistence` (drafted, unwired), `export` are I/O edges used by `app` and `main`. Lower layers never import higher ones. (`render_policy` only borrows `state::SurfaceCulling`'s enum definition, not `UiState` itself — it's a pure function of a dataset's atom count, not app/UI logic. The only caller is `dataset::ViewerDataset::new`, which uses it to initialize `draw_preset`/`draw_mesh`/`culling` — all three live on `ViewerDataset` itself, editable afterward via the Complex panel, exactly like any other per-dataset fact; `app.rs` never touches render policy or these fields at all, by design — see `panels/complex_controls.rs` for where they're read/written instead.)
+Dependency order, low to high: `camera`, `console`, `state` → `render_policy` → `dataset` → `workspace` → `style` → `panels`, `viewport` → `app`. `loader`, `jobs`, `files`, `persistence` (drafted, unwired), `export` are I/O edges used by `app` and `main`. Lower layers never import higher ones. (`render_policy` only borrows `state::SurfaceCulling`'s enum definition, not `UiState` itself — it's a pure function of a dataset's atom count, not app/UI logic. The only caller is `dataset::ViewerDataset::new`, which uses it to initialize `draw_preset`/`draw_mesh`/`culling` — all three live on `ViewerDataset` itself, editable afterward via the Complex panel, exactly like any other per-dataset fact; `app.rs` never touches render policy or these fields at all, by design — see `panels/complex_controls.rs` for where they're read/written instead.)
 
 Per frame, `SmorgasprotApp::update`:
-1. Advances tweens, expires the status message.
+1. Advances tweens and the console clock (the status-bar banner expires on its own), and writes any pending PNG capture.
 2. Applies any finished load job, replacing the workspace on success (see above).
-3. Takes dropped files and starts a load job for any structure files among them.
-4. Draws panels. Panels edit `UiState` directly and push `Action`s for app-level effects (open, export, select, dismiss status).
+3. Queues dropped files as a `LoadAction::Files`.
+4. Draws panels. Panels edit `UiState` directly (including logging to `UiState::console`) and push `Action`s for app-level effects (load, export, select, config); the app routes each `Action` group to its domain's handler.
 5. Draws the viewport. Only `viewport.rs` mutates camera and selection; scenes only paint.
 6. Applies the queued actions.
 
