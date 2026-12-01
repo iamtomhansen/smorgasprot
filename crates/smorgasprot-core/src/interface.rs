@@ -44,8 +44,9 @@ crate::param_group! {
     }
 }
 
-/// Builds the comprehensive 3D interface geometry representations:
-/// 1. Smoothed inter-chain interface separator sheet mesh.
+/// Assembles the comprehensive 3D interface geometry representations:
+/// 1. Smoothed inter-chain interface separator sheet mesh (`sheet_mesh`, built by the caller since
+///    [`build_interface_map`] already builds one).
 /// 2. 2-sided contact envelope mesh and Lawrence & Colman (1993) shape complementarity `S_c`.
 /// 3. Negative-space sub-solvent packing-crevice mesh and volume (Å³).
 /// 4. Analytical probe-accessible buried cavities and solvent channels.
@@ -54,11 +55,10 @@ pub fn build_interface_geometry(
     partition: &InterfacePartition,
     map: &InterfaceMap,
     chain_meshes: &[SurfaceMesh],
+    sheet_mesh: SurfaceMesh,
     p: &GeometryParams,
-    sheet_p: &InterfaceMeshParams,
     cavity_p: &CavityParams,
 ) -> InterfaceGeometry {
-    let sheet_mesh = build_interface_sheet_mesh(complex, &map.nodes, &map.plane, sheet_p);
     let (envelope_mesh_a, envelope_mesh_b) =
         extract_interface_envelope_meshes(chain_meshes, complex, partition, &map.nodes);
     let shape_complementarity_sc =

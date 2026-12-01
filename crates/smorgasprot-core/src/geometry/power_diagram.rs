@@ -23,7 +23,7 @@
 //! - Kitagawa, J., Mérigot, Q., Thibert, B. (2019). Convergence of a Newton algorithm for
 //!   semi-discrete optimal transport. Journal of the European Mathematical Society, 21(9).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::PI;
 
 use glam::Vec2;
@@ -140,9 +140,11 @@ impl Regions {
         let mut areas = vec![0.0; n];
         let mut disc_terms = vec![0.0; n];
         // Each shared edge is measured from both sides; average them so the Jacobian is symmetric.
-        let mut edges: HashMap<(usize, usize), (f32, f32)> = HashMap::new();
-        for i in 0..n {
-            let region = Region::build(i, centers, &radii, &neighbors[i]);
+        // Ordered, so the sums below and hence the fit are the same on every run.
+        let mut edges: BTreeMap<(usize, usize), (f32, f32)> = BTreeMap::new();
+        // Regions are independent; the accumulation below stays sequential, in site order.
+        let regions = crate::parallel::map_indices(n, |i| Region::build(i, centers, &radii, &neighbors[i]));
+        for (i, region) in regions.into_iter().enumerate() {
             areas[i] = region.area;
             disc_terms[i] = region.disc_term;
             for (j, c) in region.radical_terms {

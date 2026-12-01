@@ -48,7 +48,7 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                         }
                         if row
                             .add_enabled(!loading, IconTile::new(Icon::Fetch, "Fetch from PDB…").size(TILE_SIZE))
-                            .on_hover_text("Download entries from the Protein Data Bank by ID")
+                            .on_hover_text("Download a structure from the Protein Data Bank by ID")
                             .clicked()
                         {
                             state.dialogs.fetch_pdb = Some(String::new());
@@ -58,11 +58,24 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                     });
                 });
 
+                #[cfg(target_arch = "wasm32")]
+                {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(
+                            "This browser version runs on a single thread, so large interfaces build \
+                             slowly. For full speed and every feature, download the desktop app.",
+                        )
+                        .weak()
+                        .small(),
+                    );
+                }
+
                 if loading {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Loading structure…");
+                        ui.label("Loading structure...");
                     });
                 }
 

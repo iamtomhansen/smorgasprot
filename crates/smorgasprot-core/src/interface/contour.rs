@@ -191,13 +191,12 @@ pub fn compute_territory_contours(
             atom_grid.insert(t_idx, p);
         }
     }
-    let mut seen_neighbor = vec![usize::MAX; n_terr];
-
-    for t_idx in 0..n_terr {
+    // Territories are shaped independently, so they run in parallel; results keep their order.
+    let shapes = crate::parallel::map_indices(n_terr, |t_idx| -> Option<TerritoryShape> {
         let side = terr_sides[t_idx];
         let my_atoms = &terr_atoms[t_idx];
         if my_atoms.is_empty() {
-            continue;
+            return None;
         }
 
         let centroid =
@@ -215,11 +214,12 @@ pub fn compute_territory_contours(
         // Query SpatialGrid around each atom of this territory to collect nearby same-side atoms
         // of other residues.
         let mut other_atoms_flat: Vec<(Vec2, f32)> = Vec::new();
+        let mut seen_neighbor = vec![false; n_terr];
         for &(p, r, _) in my_atoms {
             let query_r = r + max_r + params.smin_blend_a + params.voronoi_gap_a + 1.0;
             atom_grid.query_radius(p, query_r, |o_idx, _, _| {
-                if o_idx != t_idx && terr_sides[o_idx] == side && seen_neighbor[o_idx] != t_idx {
-                    seen_neighbor[o_idx] = t_idx;
+                if o_idx != t_idx && terr_sides[o_idx] == side && !seen_neighbor[o_idx] {
+                    seen_neighbor[o_idx] = true;
                     for &(op, orad, _) in &terr_atoms[o_idx] {
                         other_atoms_flat.push((op, orad));
                     }
@@ -242,7 +242,7 @@ pub fn compute_territory_contours(
             .filter_map(|cell| cell.bounds)
             .reduce(|(lo, hi), (a, b)| (lo.min(a), hi.max(b)))
         else {
-            continue;
+            return None;
         };
         let span = cells_max - cells_min + Vec2::splat(2.0 * params.smin_blend_a);
         let step = (min_feature / SAMPLES_PER_FEATURE)
@@ -370,18 +370,48 @@ pub fn compute_territory_contours(
             })
             .collect();
 
-        territories[t_idx].contour_triangles = triangles;
-        territories[t_idx].contours = contours;
-        territories[t_idx].contour_area_a2 = contour_area_a2;
-        territories[t_idx].target_area_a2 = target_areas[t_idx];
-        territories[t_idx].contour_mesh_uv = mesh_uv.into_iter().map(|v| v.to_array()).collect();
-        territories[t_idx].contour_mesh_3d_atoms = mesh_3d_atoms;
-        territories[t_idx].contour_mesh_3d_sheet = mesh_3d_sheet;
-        territories[t_idx].label_center_uv = best_poi_uv.to_array();
-        territories[t_idx].label_center_3d = drape_atoms(best_poi_uv);
-        territories[t_idx].label_center_3d_sheet = drape_sheet(best_poi_uv);
-        territories[t_idx].local_uv_anchor = centroid.to_array();
+        Some(TerritoryShape {
+            triangles,
+            contours,
+            contour_area_a2,
+            mesh_uv: mesh_uv.into_iter().map(|v| v.to_array()).collect(),
+            mesh_3d_atoms,
+            mesh_3d_sheet,
+            label_center_uv: best_poi_uv.to_array(),
+            label_center_3d: drape_atoms(best_poi_uv),
+            label_center_3d_sheet: drape_sheet(best_poi_uv),
+            local_uv_anchor: centroid.to_array(),
+        })
+    });
+
+    for ((territory, shape), target_area_a2) in territories.iter_mut().zip(shapes).zip(target_areas) {
+        let Some(shape) = shape else { continue };
+        territory.contour_triangles = shape.triangles;
+        territory.contours = shape.contours;
+        territory.contour_area_a2 = shape.contour_area_a2;
+        territory.target_area_a2 = target_area_a2;
+        territory.contour_mesh_uv = shape.mesh_uv;
+        territory.contour_mesh_3d_atoms = shape.mesh_3d_atoms;
+        territory.contour_mesh_3d_sheet = shape.mesh_3d_sheet;
+        territory.label_center_uv = shape.label_center_uv;
+        territory.label_center_3d = shape.label_center_3d;
+        territory.label_center_3d_sheet = shape.label_center_3d_sheet;
+        territory.local_uv_anchor = shape.local_uv_anchor;
     }
+}
+
+/// One territory's computed outline, fill mesh and label placement.
+struct TerritoryShape {
+    triangles: Vec<[u32; 3]>,
+    contours: Vec<ContourLoop>,
+    contour_area_a2: f32,
+    mesh_uv: Vec<[f32; 2]>,
+    mesh_3d_atoms: Vec<[f32; 3]>,
+    mesh_3d_sheet: Vec<[f32; 3]>,
+    label_center_uv: [f32; 2],
+    label_center_3d: [f32; 3],
+    label_center_3d_sheet: [f32; 3],
+    local_uv_anchor: [f32; 2],
 }
 
 /// One atom's share of its territory: its fitted disc clipped by the radical axis of every

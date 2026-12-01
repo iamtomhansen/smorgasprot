@@ -10,6 +10,7 @@ smorgasprot/
 ├── viewer.html, js/          Legacy JS viewer (frozen; superseded by export/template.html)
 └── crates/
     ├── smorgasprot-core/src/
+    │   ├── parallel.rs           Order-preserving parallel loops (rayon natively, sequential on wasm)
     │   ├── params.rs             AnalysisParams + param_group!/param_choice! macros (every tunable, with docs and ranges)
     │   ├── structure.rs          A loaded molecular structure and everything intrinsic to it
     │   ├── structure/

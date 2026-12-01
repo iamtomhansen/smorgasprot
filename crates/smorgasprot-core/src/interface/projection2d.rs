@@ -99,12 +99,13 @@ pub struct FlatteningStats {
 
 /// Extracts the dual-side 3D interface graph via [`extract_3d_interface_graph`], computes the shared
 /// weighted-PCA [`ProjectionPlane`], relaxes the 2D coordinates `(u, v)`, and builds ΔSASA-weighted
-/// Voronoi residue territory contours.
+/// Voronoi residue territory contours. Also returns the interface sheet mesh the map was unrolled
+/// on, so callers can reuse it rather than rebuild it (it dominates the cost).
 pub fn build_interface_map(
     complex: &Structure,
     partition: &InterfacePartition,
     params: &AnalysisParams,
-) -> Result<(InterfaceMap, FlatteningStats), String> {
+) -> Result<(InterfaceMap, FlatteningStats, SurfaceMesh), String> {
     // 1. Extract the 3D biophysical interface graph (SASA, aliphatic scores, classified 3D edges)
     let (mut territories, mut nodes, mut edges) =
         extract_3d_interface_graph(complex, partition, &params.sasa, &params.contacts)?;
@@ -178,7 +179,7 @@ pub fn build_interface_map(
         edges,
     };
 
-    Ok((map, stats))
+    Ok((map, stats, sheet_mesh))
 }
 
 #[derive(Copy, Clone, PartialEq)]

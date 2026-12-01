@@ -10,9 +10,9 @@ use smorgasprot_core::{
     InterfaceSide, ResidueTerritory, TerritoryIdx,
     projection2d::FlatteningStats,
     interface::{
-        CavityParams, ContourParams, GeometryParams, InterfaceMeshParams, build_interface_cavities,
-        build_interface_geometry, build_interface_negative_mesh, build_interface_sheet_mesh,
-        auto_sasa_area_scale, compute_mesh_volume_a3, compute_territory_contours,
+        CavityParams, ContourParams, InterfaceMeshParams, build_interface_cavities,
+        build_interface_geometry, build_interface_sheet_mesh,
+        auto_sasa_area_scale, compute_territory_contours,
         extract_interface_envelope_meshes,
     },
     surface::{
@@ -133,14 +133,15 @@ impl InterfaceViewData {
         analysis_params: &AnalysisParams,
     ) -> Result<Self, String> {
         partition.recompute_membership(complex);
-        let (map, stats) = smorgasprot_core::projection2d::build_interface_map(complex, &partition, analysis_params)?;
+        let (map, stats, sheet_mesh) =
+            smorgasprot_core::projection2d::build_interface_map(complex, &partition, analysis_params)?;
         let draw_geometry = build_interface_geometry(
             complex,
             &partition,
             &map,
             draw_chain_meshes,
+            sheet_mesh,
             &analysis_params.geometry,
-            &analysis_params.interface_mesh,
             &analysis_params.cavities,
         );
         let analysis_void_volume_a3 = draw_geometry.void_volume_a3;
@@ -169,30 +170,6 @@ impl InterfaceViewData {
         self.draw_geometry.envelope_mesh_b = env_b;
     }
 
-    /// Recomputes presentation 3D boundary meshes from `draw_params` without altering `analysis_void_volume_a3`.
-    pub fn recompute_draw_geometry(
-        &mut self,
-        complex: &Structure,
-        draw_chain_meshes: &[SurfaceMesh],
-        draw_params: &GeometryParams,
-        sheet_params: &InterfaceMeshParams,
-        cavity_params: &CavityParams,
-    ) {
-        let mut draw_geometry = build_interface_geometry(
-            complex,
-            &self.partition,
-            &self.map,
-            draw_chain_meshes,
-            draw_params,
-            sheet_params,
-            cavity_params,
-        );
-        draw_geometry.void_volume_a3 = self.analysis_void_volume_a3;
-        self.sheet_flat_uv =
-            smorgasprot_core::projection2d::compute_sheet_flat_uv(&draw_geometry.sheet_mesh, &self.map.plane);
-        self.draw_geometry = draw_geometry;
-    }
-
     /// Re-evaluates analytical partition rules, flattening, void volume, and metadata from `analysis_params`.
     pub fn recompute_analysis(
         &mut self,
@@ -201,20 +178,25 @@ impl InterfaceViewData {
         analysis_params: &AnalysisParams,
     ) -> Result<(), String> {
         self.partition.recompute_membership(complex);
-        let (map, stats) = smorgasprot_core::projection2d::build_interface_map(complex, &self.partition, analysis_params)?;
-        let analysis_negative = build_interface_negative_mesh(complex, &map.nodes, &analysis_params.geometry);
-        self.analysis_void_volume_a3 = compute_mesh_volume_a3(&analysis_negative);
+        let (map, stats, sheet_mesh) =
+            smorgasprot_core::projection2d::build_interface_map(complex, &self.partition, analysis_params)?;
         self.atom_meta = map.nodes.iter().map(|n| atom_meta(complex, n)).collect();
         self.half_buried_sasa_a2 = Self::half_buried_sasa(&map);
         self.map = map;
         self.stats = stats;
-        self.recompute_draw_geometry(
+        // Built with the analysis parameters, so its void volume is the analysis value.
+        let geometry = build_interface_geometry(
             complex,
+            &self.partition,
+            &self.map,
             draw_chain_meshes,
+            sheet_mesh,
             &analysis_params.geometry,
-            &analysis_params.interface_mesh,
             &analysis_params.cavities,
         );
+        self.analysis_void_volume_a3 = geometry.void_volume_a3;
+        self.sheet_flat_uv = smorgasprot_core::projection2d::compute_sheet_flat_uv(&geometry.sheet_mesh, &self.map.plane);
+        self.draw_geometry = geometry;
         Ok(())
     }
 }

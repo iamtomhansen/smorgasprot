@@ -44,29 +44,30 @@
 //! speed and stability, but other speed-based knobs already exist.
 //!
 //! ## TODO
-//! (perf): a full build takes ~60 ms at default smoothing and ~300 ms at
-//! the tightest (400 interface atoms, release build). Nearly all of it is
-//! `soft_min_distance`, called once per vertex per iteration against every atom
-//! on a side. In rough order of payoff:
+//! (perf): per-vertex and per-triangle field evaluations run in parallel through
+//! `crate::parallel`. Measured serially on 8DCK (1,676 interface atoms, default params), the
+//! iteration count, not per-iteration cost, sets the build time: the first settle takes ~55
+//! iterations with some vertex still moving at the step cap, each split round ~20 more, and it
+//! hits `max_iterations` before converging. Puncture's long-triangle centroid probes were 76% of
+//! the time. In rough order of payoff:
 //! - Warm start: when only parameters change, start from the previous mesh
 //!   instead of a flat plane, so it converges in a few iterations, not dozens.
 //! - Cheaper seeding: it searches the atoms' full extent along the normal for
 //!   vertices with no crossing (mostly the padding outside the footprint),
 //!   which a footprint check could skip.
 //! - Active set: a split round puts new vertices off the surface, and the
-//!   whole mesh re-settles for them (a deep pocket roughly doubles the build
-//!   time). Only new vertices and their neighbours move appreciably, so
-//!   skipping Newton steps for already-settled vertices would recover most of it.
+//!   whole mesh re-settles for them. Skipping already-settled vertices saves
+//!   Newton steps (only ~10% of the 8DCK build) but not iterations.
 //! - Coarse to fine: converge a grid with 2-4x the edge length first, then
 //!   let edge splitting refine it, instead of starting at full resolution.
-//! - Parallel vertices: each Newton step reads only the atoms, and relaxation
-//!   reads only the previous positions, so both loops split across threads with
-//!   no locking (`std::thread::scope` over chunks, no new dependency). So does
-//!   the trimming search. Edge splitting stays serial; it is cheap.
+//! - Parallel relaxation: it reads only the previous positions, so it could run
+//!   per vertex too (~2% of the 8DCK build).
 //! - GPU: the Newton step (every vertex against every atom, independent
 //!   outputs) maps directly onto a compute shader.
 //! - Spatial grid: only helps at small smoothing, where each vertex needs atoms
-//!   within footprint cutoff + largest radius + 8σ instead of the whole side.
+//!   within footprint cutoff + largest radius + 8σ instead of the whole side. Measured at the
+//!   default σ = 1.5 Å (8DCK, 1,676 interface atoms): an exact grid-pruned field took 153 s
+//!   against 36 s for the full scan, as per-query grid overhead outweighed the atoms skipped.
 
 use std::collections::HashMap;
 
@@ -316,7 +317,7 @@ impl SheetMesh {
         let (lo, hi) = heights.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)));
         let steps = ((hi - lo) / step).ceil() as usize;
 
-        for pos in &mut self.positions {
+        crate::parallel::for_each_mut(&mut self.positions, |pos| {
             let f_at = |t: f32| field.evaluate(*pos + t * up).0;
             let f0 = f_at(0.0);
             let (mut above, mut below) = (f0, f0);
@@ -337,34 +338,36 @@ impl SheetMesh {
                 }
                 below = f_down;
             }
-        }
+        });
     }
 
     /// One Newton step per vertex toward f = 0, each at most `max_step` long:
     /// x ← x - f ∇f / |∇f|². Records what each vertex saw of the bisector
     /// before stepping. Returns the longest step taken.
     fn project(&mut self, field: &BisectorField, max_step: f32) -> f32 {
-        let mut max_move = 0.0_f32;
-        for (pos, sample) in self.positions.iter_mut().zip(&mut self.surface) {
-            let (f, grad) = field.evaluate(*pos);
+        let steps = crate::parallel::map(&self.positions, |&pos| {
+            let (f, grad) = field.evaluate(pos);
             let len = grad.length();
             if len < f32::EPSILON {
-                *sample = SurfaceSample { offset: f32::INFINITY, normal: Vec3::ZERO };
-                continue;
+                return (SurfaceSample { offset: f32::INFINITY, normal: Vec3::ZERO }, None);
             }
-            *sample = SurfaceSample { offset: f.abs() / len, normal: grad / len };
             let step = (-f * grad / (len * len)).clamp_length_max(max_step);
-            *pos += step;
-            max_move = max_move.max(step.length());
+            (SurfaceSample { offset: f.abs() / len, normal: grad / len }, Some(step))
+        });
+        let mut max_move = 0.0_f32;
+        for ((pos, sample), (seen, step)) in self.positions.iter_mut().zip(&mut self.surface).zip(steps) {
+            *sample = seen;
+            if let Some(step) = step {
+                *pos += step;
+                max_move = max_move.max(step.length());
+            }
         }
         max_move
     }
 
     /// Records what each vertex sees of the bisector, without moving it.
     fn sample_surface(&mut self, field: &BisectorField) {
-        for (pos, sample) in self.positions.iter().zip(&mut self.surface) {
-            *sample = SurfaceSample::at(field, *pos);
-        }
+        self.surface = crate::parallel::map(&self.positions, |&pos| SurfaceSample::at(field, pos));
     }
 
     /// Each vertex's neighbours: the vertices it shares an edge with.
@@ -424,9 +427,8 @@ impl SheetMesh {
         }
 
         let max_len_sq = max_len * max_len;
-        let mut candidates: Vec<(f32, (u32, u32), SurfaceSample)> = edge_triangles
-            .keys()
-            .filter_map(|&(a, b)| {
+        let edges: Vec<(u32, u32)> = edge_triangles.keys().copied().collect();
+        let mut candidates: Vec<(f32, (u32, u32), SurfaceSample)> = crate::parallel::map(&edges, |&(a, b)| {
                 let (pa, pb) = (self.positions[a as usize], self.positions[b as usize]);
                 let len_sq = pa.distance_squared(pb);
                 if len_sq <= max_len_sq {
@@ -437,6 +439,8 @@ impl SheetMesh {
                 let along_surface = (pb - pa).normalize_or_zero().dot(sample.normal).abs() <= MAX_SPLIT_EDGE_TILT;
                 (along_surface && field.nearest_surface(mid).0 <= cutoff).then_some((len_sq, (a, b), sample))
             })
+            .into_iter()
+            .flatten()
             .collect();
         candidates.sort_unstable_by(|l, r| r.0.total_cmp(&l.0).then_with(|| l.1.cmp(&r.1)));
 
@@ -491,10 +495,7 @@ impl SheetMesh {
         let max_offset = MAX_CENTROID_OFFSET * h;
         // Per triangle: area-weighted face normal, whether it lies on the
         // bisector, and the bisector's unit normal there.
-        let probes: Vec<(Vec3, bool, Vec3)> = self
-            .triangles
-            .iter()
-            .map(|&[a, b, c]| {
+        let probes: Vec<(Vec3, bool, Vec3)> = crate::parallel::map(&self.triangles, |&[a, b, c]| {
                 let (pa, pb, pc) = (self.positions[a as usize], self.positions[b as usize], self.positions[c as usize]);
                 let face = (pb - pa).cross(pc - pa);
                 let longest = pa.distance(pb).max(pb.distance(pc)).max(pc.distance(pa));
@@ -506,8 +507,7 @@ impl SheetMesh {
                 let [sa, sb, sc] = [a, b, c].map(|v| self.surface[v as usize]);
                 let on_surface = stage == Stage::Fitting || sa.offset.max(sb.offset).max(sc.offset) <= max_offset;
                 (face, on_surface, (sa.normal + sb.normal + sc.normal).normalize_or_zero())
-            })
-            .collect();
+            });
         // Orient the bisector's normal to agree with the sheet as a whole, so
         // the minority facing the other way is what gets removed.
         let orientation = probes.iter().map(|(n, _, g)| n.dot(*g)).sum::<f32>().signum();
@@ -568,7 +568,7 @@ impl SheetMesh {
     /// surface, and the vertices they use. Normals are left for the caller,
     /// after vertex splitting.
     fn into_trimmed_mesh(self, field: &BisectorField, cutoff: f32) -> SurfaceMesh {
-        let nearest: Vec<(f32, AtomIdx)> = self.positions.iter().map(|&x| field.nearest_surface(x)).collect();
+        let nearest: Vec<(f32, AtomIdx)> = crate::parallel::map(&self.positions, |&x| field.nearest_surface(x));
 
         let mut mesh = SurfaceMesh::default();
         let mut remap = vec![u32::MAX; self.positions.len()];

@@ -11,3 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 pdbtbx.workspace = true
 flate2 = "1.1"
+
+# Browsers have no threads without extra build and hosting setup, so `parallel` runs sequentially
+# there and rayon is native-only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon.workspace = true

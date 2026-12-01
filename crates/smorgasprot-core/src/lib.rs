@@ -7,6 +7,7 @@ pub mod geometry;
 pub mod interface;
 pub mod isosurface;
 pub mod minimize;
+pub mod parallel;
 pub mod params;
 pub mod physics;
 pub mod sasa;
