@@ -1,5 +1,8 @@
 //! Entry point: native CLI/GUI runner and `wasm32` `eframe::WebRunner` (`WebGPU` + `WebGL2`).
 
+// const GUI_SIZE: [f32; 2] = [1400.0, 900.0];
+// const GUI_MIN_SIZE: [f32; 2] = [960.0, 600.0];
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     native::main()
@@ -79,10 +82,12 @@ use smorgasprot_core::structure::Structure;
     use std::path::PathBuf;
     use std::process::ExitCode;
 
+    const GUI_SIZE: [f32; 2] = [1400.0, 900.0];
+    const GUI_MIN_SIZE: [f32; 2] = [960.0, 600.0];
     const USAGE: &str = "\
 Usage: cargo run -- [FILE.cif|FILE.pdb] [OPTIONS]
 
-Without a file, the bundled examples in ./examples are loaded.
+Without a file, the app opens to its welcome screen.
 
 Options:
   -i, --cif, --pdb FILE        Structure file to load
@@ -149,16 +154,12 @@ Options:
             Ok(Some(args))
         }
 
-        /// Datasets to load: the user's file, or the bundled examples.
+        /// Datasets to load: the user's file, if given.
         fn specs(&self) -> Vec<DatasetSpec> {
-            match &self.input {
-                Some(path) => {
-                    let a = self.chain_a.as_deref().unwrap_or("A");
-                    let b = self.chain_b.as_deref().unwrap_or("C");
-                    vec![DatasetSpec::custom(path, a, b)]
-                }
-                None => DatasetSpec::builtin_examples(),
-            }
+            let Some(path) = &self.input else { return Vec::new() };
+            let a = self.chain_a.as_deref().unwrap_or("A");
+            let b = self.chain_b.as_deref().unwrap_or("C");
+            vec![DatasetSpec::custom(path, a, b)]
         }
     }
 
@@ -202,7 +203,7 @@ Options:
 
         let specs = args.specs();
         if specs.is_empty() && (args.export_only || args.serve) {
-            eprintln!("No structure given and no bundled examples found.\n\n{USAGE}");
+            eprintln!("No structure given.\n\n{USAGE}");
             return ExitCode::FAILURE;
         }
 
@@ -289,8 +290,8 @@ Options:
         };
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1400.0, 900.0])
-                .with_min_inner_size([960.0, 600.0])
+                .with_inner_size(GUI_SIZE)
+                .with_min_inner_size(GUI_MIN_SIZE)
                 .with_title("SmörgåsProt"),
             // Custom scene meshes are not feathered by egui, so MSAA smooths their edges.
             multisampling: loaded_cfg.config.rendering.multisampling,

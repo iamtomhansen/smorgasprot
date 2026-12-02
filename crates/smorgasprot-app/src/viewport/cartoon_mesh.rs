@@ -267,6 +267,7 @@ fn build_helix_ribbon(
     let mut spine = Vec::with_capacity((seg.len() - 1) * subdiv + 1);
     let total_steps = (seg.len() - 1) * subdiv;
     let arrow_steps = if params.helix_arrow { subdiv.max(2) } else { 0 };
+    const HELIX_RIBBON_WIDTH_A: f32 = 1.85;
 
     for i in 0..(seg.len() - 1) {
         let p0 = ctrl_pts[i.saturating_sub(1)];
@@ -279,11 +280,7 @@ fn build_helix_ribbon(
             let idx = i * subdiv + step;
             let pos = catmull_rom(p0, p1, p2, p3, t);
             let up = ctrl_ups[i].lerp(ctrl_ups[i + 1], t).normalize_or(dir.any_orthogonal_vector());
-            let mut width = 1.85;
-            if arrow_steps > 0 && idx + arrow_steps >= total_steps {
-                let rem = (total_steps - idx) as f32 / arrow_steps as f32;
-                width *= (rem * 1.45).max(0.08);
-            }
+            let width = arrow_width(HELIX_RIBBON_WIDTH_A, idx, total_steps, arrow_steps, params.arrow_flare);
             let color = if t < 0.5 { seg[i].color } else { seg[i + 1].color };
             spine.push(SpineSample {
                 pos,
@@ -294,8 +291,40 @@ fn build_helix_ribbon(
             });
         }
     }
-    sweep_rectangular_ribbon(&spine, verts, norms, tris, cols);
+    let shoulder = (arrow_steps > 0).then(|| total_steps.saturating_sub(arrow_steps));
+    sweep_arrow_ribbon(&mut spine, shoulder, HELIX_RIBBON_WIDTH_A, verts, norms, tris, cols);
     (ctrl_pts[0], *ctrl_pts.last().unwrap())
+}
+
+/// Spine width at step `idx`: `base` along the body, then from the arrow's first step a flare of
+/// `base * flare` that tapers to a point at the tip.
+fn arrow_width(base: f32, idx: usize, total_steps: usize, arrow_steps: usize, flare: f32) -> f32 {
+    if arrow_steps == 0 || idx + arrow_steps < total_steps {
+        return base;
+    }
+    let rem = (total_steps - idx) as f32 / arrow_steps as f32;
+    (base * flare * rem).max(0.06)
+}
+
+/// Sweeps `spine` as a ribbon whose arrowhead (from sample `shoulder`) is a separate piece, so its
+/// back cap forms a square shoulder against the `body_width` body.
+fn sweep_arrow_ribbon(
+    spine: &mut [SpineSample],
+    shoulder: Option<usize>,
+    body_width: f32,
+    verts: &mut Vec<[f32; 3]>,
+    norms: &mut Vec<[f32; 3]>,
+    tris: &mut Vec<[u32; 3]>,
+    cols: &mut Vec<Color32>,
+) {
+    let Some(k) = shoulder.filter(|&k| k > 0 && k < spine.len()) else {
+        return sweep_rectangular_ribbon(spine, verts, norms, tris, cols);
+    };
+    let flared = spine[k].width;
+    spine[k].width = body_width;
+    sweep_rectangular_ribbon(&spine[..=k], verts, norms, tris, cols);
+    spine[k].width = flared;
+    sweep_rectangular_ribbon(&spine[k..], verts, norms, tris, cols);
 }
 
 fn aligned_sheet_normals(seg: &[DsspResidueSample]) -> Vec<Vec3> {
@@ -357,11 +386,7 @@ fn build_sheet_arrow_ribbon(
             let idx = i * subdiv + step;
             let pos = catmull_rom(p0, p1, p2, p3, t);
             let up = ctrl_ups[i].lerp(ctrl_ups[i + 1], t).normalize_or(Vec3::Y);
-            let mut width = params.sheet_width_a;
-            if idx + arrow_steps >= total_steps {
-                let rem = (total_steps - idx) as f32 / arrow_steps as f32;
-                width *= (rem * params.sheet_arrow_scale).max(0.06);
-            }
+            let width = arrow_width(params.sheet_width_a, idx, total_steps, arrow_steps, params.arrow_flare);
             let color = if t < 0.5 { seg[i].color } else { seg[i + 1].color };
             spine.push(SpineSample {
                 pos,
@@ -372,7 +397,8 @@ fn build_sheet_arrow_ribbon(
             });
         }
     }
-    sweep_rectangular_ribbon(&spine, verts, norms, tris, cols);
+    let shoulder = Some(total_steps.saturating_sub(arrow_steps));
+    sweep_arrow_ribbon(&mut spine, shoulder, params.sheet_width_a, verts, norms, tris, cols);
     (ctrl_pts[0], *ctrl_pts.last().unwrap())
 }
 
@@ -455,7 +481,8 @@ fn sweep_round_tube(
     }
 }
 
-/// Sweeps a 4-face beveled/rectangular ribbon cross-section with crisp face normals.
+/// Sweeps a 4-face beveled/rectangular ribbon cross-section with crisp face normals, wound
+/// counter-clockwise seen from outside (front faces under back-face culling).
 fn sweep_rectangular_ribbon(
     spine: &[SpineSample],
     verts: &mut Vec<[f32; 3]>,
@@ -512,8 +539,8 @@ fn sweep_rectangular_ribbon(
         for f in 0..4 {
             let a = (f * 2) as u32;
             let b = a + 1;
-            tris.push([r0 + a, r0 + b, r1 + b]);
-            tris.push([r0 + a, r1 + b, r1 + a]);
+            tris.push([r0 + a, r1 + b, r0 + b]);
+            tris.push([r0 + a, r1 + a, r1 + b]);
         }
     }
 
@@ -536,15 +563,66 @@ fn sweep_rectangular_ribbon(
             cols.push(col);
         }
         if flip {
-            tris.push([base, base + 2, base + 1]);
-            tris.push([base, base + 3, base + 2]);
-        } else {
             tris.push([base, base + 1, base + 2]);
             tris.push([base, base + 2, base + 3]);
+        } else {
+            tris.push([base, base + 2, base + 1]);
+            tris.push([base, base + 3, base + 2]);
         }
     };
 
     push_cap(spine[0].pos, 0.5 * spine[0].width.max(0.04), 0.5 * spine[0].thickness.max(0.04), tangents[0], spine[0].up, spine[0].color, true, verts, norms, tris, cols);
     let last = &spine[n - 1];
     push_cap(last.pos, 0.5 * last.width.max(0.04), 0.5 * last.thickness.max(0.04), tangents[n - 1], last.up, last.color, false, verts, norms, tris, cols);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smorgasprot_core::structure::HelixType;
+
+    /// A chain of loop, ideal α-helix, loop, flat β-strand, loop.
+    fn samples() -> Vec<DsspResidueSample> {
+        let mut out = Vec::new();
+        let mut push = |ca: Vec3, co: Vec3, sec| out.push(DsspResidueSample { ca, co, sec, color: Color32::WHITE });
+        for i in 0..3 {
+            push(Vec3::new(-6.0 + 2.0 * i as f32, 0.0, 0.0), Vec3::Y, SecStruct::Loop);
+        }
+        for i in 0..10 {
+            let a = (i as f32) * 100f32.to_radians();
+            push(Vec3::new(2.3 * a.cos(), 2.3 * a.sin(), 1.5 * i as f32), Vec3::Z, SecStruct::Helix(HelixType::Alpha));
+        }
+        for i in 0..2 {
+            push(Vec3::new(3.0, 3.0, 16.0 + 2.0 * i as f32), Vec3::X, SecStruct::Loop);
+        }
+        for i in 0..6 {
+            push(Vec3::new(3.0 + 3.3 * i as f32, 3.0, 20.0), Vec3::Y, SecStruct::Sheet);
+        }
+        for i in 0..2 {
+            push(Vec3::new(24.0, 6.0 + 2.0 * i as f32, 20.0), Vec3::Y, SecStruct::Loop);
+        }
+        out
+    }
+
+    /// Back-face culling hides any triangle wound against its normals, so every face must agree.
+    #[test]
+    fn triangles_wind_counter_clockwise_around_their_normals() {
+        for quality in [CartoonQuality::Detailed, CartoonQuality::Schematic] {
+            let (mesh, _) = build_dssp_cartoon_mesh(&samples(), quality, &CartoonParams::default());
+            assert!(!mesh.triangles.is_empty());
+            let mut against = 0;
+            for &[a, b, c] in &mesh.triangles {
+                let [pa, pb, pc] = [a, b, c].map(|i| Vec3::from(mesh.vertices[i as usize]));
+                let face = (pb - pa).cross(pc - pa);
+                if face.length_squared() < 1e-10 {
+                    continue;
+                }
+                let normal: Vec3 = [a, b, c].iter().map(|&i| Vec3::from(mesh.normals[i as usize])).sum();
+                if face.dot(normal) < 0.0 {
+                    against += 1;
+                }
+            }
+            assert_eq!(against, 0, "{quality:?}: {against} of {} triangles wound inward", mesh.triangles.len());
+        }
+    }
 }

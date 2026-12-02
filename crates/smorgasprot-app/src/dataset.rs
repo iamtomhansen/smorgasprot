@@ -1,5 +1,6 @@
 //! Render-ready snapshot of one loaded complex and its interface maps.
 
+use crate::files::InputFile;
 use crate::state::SurfaceCulling;
 use std::sync::Arc;
 use serde::Serialize;
@@ -211,6 +212,9 @@ pub struct ViewerDataset {
     pub id: String,
     /// User-facing title for this dataset.
     pub title: String,
+    /// The structure file as read at load (contents in memory), so a session can be saved from it.
+    #[serde(skip)]
+    pub source: InputFile,
     /// Per-chain geometry (alpha carbon trace + molecular surface).
     pub chains: Vec<ChainVisualData>,
     /// Precomputed interfaces available for inspection (may be empty for a bare complex).
@@ -290,6 +294,7 @@ impl ViewerDataset {
     pub fn new(
         id: impl Into<String>,
         title: impl Into<String>,
+        source: InputFile,
         complex: &Structure,
         partitions: Vec<InterfacePartition>,
         analysis_params: &AnalysisParams,
@@ -331,6 +336,7 @@ impl ViewerDataset {
         Ok(Self {
             id: id.into(),
             title: title.into(),
+            source,
             chains,
             interfaces,
             active_interface,

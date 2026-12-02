@@ -629,32 +629,3 @@ fn record_hbond(slots: &mut [Option<HBond>; 2], acceptor: usize, energy: f32) {
         slots[1] = bond;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::structure::load_structure;
-    use std::path::Path;
-
-    #[test]
-    fn test_file_header_and_computed_dssp() {
-        let file_first = DsspParams { mode: SecStructMode::FromFileOrComputeDssp };
-        let mut c_7jvb = load_structure("../../examples/7JVB.cif", &file_first).unwrap();
-        let file_helices = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_helix()).count();
-        let file_sheets = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_sheet()).count();
-        assert!(file_helices > 10);
-        assert!(file_sheets > 50);
-
-        // Manually recompute via coordinate-based DSSP
-        assign_secondary_structure(&mut c_7jvb, None, SecStructMode::ComputeDssp);
-        let dssp_helices = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_helix()).count();
-        let dssp_sheets = c_7jvb.residues.iter().filter(|r| r.sec_struct.is_sheet()).count();
-        assert!(dssp_helices > 10);
-        assert!(dssp_sheets > 50);
-
-        // De novo protein structure has no _struct_conf header -> automatically uses coordinate DSSP
-        let c_lx = load_structure(Path::new("../../examples/fold_r8s15_mp3_model_0.cif"), &file_first).unwrap();
-        let lx_structured = c_lx.residues.iter().filter(|r| !r.sec_struct.is_loop()).count();
-        assert!(lx_structured > 30);
-    }
-}

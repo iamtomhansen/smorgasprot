@@ -312,7 +312,11 @@ fn srgb_u8_to_linear(u: u8) -> f64 {
     if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
 }
 
+/// Opaque, except a fully transparent `c` clears to nothing (transparent PNG capture).
 fn srgb_color_to_linear_wgpu(c: Color32) -> wgpu::Color {
+    if c.a() == 0 {
+        return wgpu::Color::TRANSPARENT;
+    }
     let [r, g, b, _] = c.to_srgba_unmultiplied();
     wgpu::Color {
         r: srgb_u8_to_linear(r),

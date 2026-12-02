@@ -5,6 +5,7 @@ use crate::action::{Action, ConfigAction};
 use crate::config::AppConfig;
 use crate::state::{RenderBackend, RenderingSettings, TransparencyMode, UiState};
 use egui::{CollapsingHeader, ComboBox, Context, RichText, ScrollArea, Ui, Window};
+use crate::state::view_params;
 use smorgasprot_core::params::ParamGroup;
 use std::path::Path;
 
@@ -41,37 +42,41 @@ pub fn show(
                 rendering_section(ui, &mut config.rendering, startup_rendering, runtime);
                 ui.add_space(4.0);
                 ui.label(RichText::new("View & Hot-Reload Defaults").strong());
-                ui.horizontal(|ui| {
-                    let default_bg = crate::state::view_params::default_viewport_bg();
-                    ui.label("Light viewport bg:");
-                    ui.color_edit_button_srgba(&mut state.view_params.viewport_bg);
-                    if state.view_params.viewport_bg != default_bg && ui.small_button("Reset").clicked() {
-                        state.view_params.viewport_bg = default_bg;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    let default_dark = crate::state::view_params::default_dark_viewport_bg();
-                    ui.label("Dark viewport bg:");
-                    ui.color_edit_button_srgba(&mut state.view_params.dark_viewport_bg);
-                    if state.view_params.dark_viewport_bg != default_dark && ui.small_button("Reset").clicked() {
-                        state.view_params.dark_viewport_bg = default_dark;
-                    }
-                });
-                let mut grid_color = state.view_params.grid_color;
-                for group in state.view_params.groups_mut() {
+                let view = &mut state.view_params;
+                let old_mode = view.theme.mode;
+                let (mut light_bg, mut dark_bg, mut grid_color) = (view.viewport_bg, view.dark_viewport_bg, view.grid_color);
+                let mut highlight_color = view.highlight_color;
+                for group in view.groups_mut() {
                     let key = group.key();
                     let default_open = key == "config";
-                    let extra_color = (key == "grid").then_some(&mut grid_color);
-                    param_collapsing(ui, "view", group, default_open, extra_color);
+                    param_collapsing(ui, "view", group, default_open, |ui| match key {
+                        "theme" => {
+                            color_row(ui, "Light viewport bg:", &mut light_bg, view_params::default_viewport_bg());
+                            color_row(ui, "Dark viewport bg:", &mut dark_bg, view_params::default_dark_viewport_bg());
+                        }
+                        "grid" => color_row(ui, "Grid color:", &mut grid_color, view_params::default_grid_color()),
+                        "highlight" => color_row(
+                            ui,
+                            "Highlight color:",
+                            &mut highlight_color,
+                            view_params::default_highlight_color(),
+                        ),
+                        _ => {}
+                    });
                 }
-                state.view_params.grid_color = grid_color;
+                (view.viewport_bg, view.dark_viewport_bg, view.grid_color) = (light_bg, dark_bg, grid_color);
+                view.highlight_color = highlight_color;
+                // A new theme choice applies at once, as if the app had just started.
+                if view.theme.mode != old_mode {
+                    state.dark_mode = view.theme.mode.resolve();
+                }
                 ui.add_space(6.0);
                 ui.label(RichText::new("Loading").strong());
-                param_collapsing(ui, "loading", &mut config.fetch, false, None);
+                param_collapsing(ui, "loading", &mut config.fetch, false, |_| {});
                 ui.add_space(6.0);
                 ui.label(RichText::new("Analysis Defaults (applies on next load)").strong());
                 for group in config.analysis.groups_mut() {
-                    param_collapsing(ui, "analysis", group, false, None);
+                    param_collapsing(ui, "analysis", group, false, |_| {});
                 }
             });
         });
@@ -176,27 +181,23 @@ fn restart_notice(ui: &mut Ui, backend: RenderBackend) {
     }
 }
 
-fn param_collapsing(
-    ui: &mut Ui,
-    scope: &str,
-    group: &mut dyn ParamGroup,
-    default_open: bool,
-    mut extra_color: Option<&mut egui::Color32>,
-) {
+fn param_collapsing(ui: &mut Ui, scope: &str, group: &mut dyn ParamGroup, default_open: bool, extra: impl FnOnce(&mut Ui)) {
     CollapsingHeader::new(group.name())
         .id_salt((scope, group.key()))
         .default_open(default_open)
         .show(ui, |ui| {
-            if let Some(color) = extra_color.as_deref_mut() {
-                let default = crate::state::view_params::default_grid_color();
-                ui.horizontal(|ui| {
-                    ui.label("Grid color:");
-                    ui.color_edit_button_srgba(color);
-                    if *color != default && ui.small_button("Reset").clicked() {
-                        *color = default;
-                    }
-                });
-            }
+            extra(ui);
             widgets::param_group_controls(ui, group, None);
         });
+}
+
+/// A color setting with a Reset button while it differs from `default`.
+fn color_row(ui: &mut Ui, label: &str, color: &mut egui::Color32, default: egui::Color32) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.color_edit_button_srgba(color);
+        if *color != default && ui.small_button("Reset").clicked() {
+            *color = default;
+        }
+    });
 }

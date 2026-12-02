@@ -8,8 +8,9 @@ use crate::state::{
 };
 use crate::style::{ChromePalette, ContactPalette, InterfaceSidePalette, Palette, lenses};
 use egui::{CollapsingHeader, Color32, ComboBox, RichText, Ui};
+use smorgasprot_core::structure::AtomIdx;
 use smorgasprot_core::{
-    AtomInteraction, AtomNode, EdgeKind, InterfaceSide, ResidueTerritory, territory_area_fit,
+    AtomInteraction, AtomNode, EdgeKind, InterfaceEdge, InterfaceSide, ResidueTerritory, territory_area_fit,
 };
 
 /// Contacts listed before collapsing the rest into "+N more".
@@ -36,6 +37,10 @@ fn show_selection_and_diagnostics(ui: &mut Ui, ds: &ViewerDataset, state: &UiSta
         .and_then(|r| ds.territory_by_global_residue(r))
         .or_else(|| hovered.and_then(|n| ds.territory(n.territory)));
 
+    if let Some((a, b)) = state.selection.selected_edge {
+        section(ui, "Selected Contact", |ui| contact_card(ui, ds, a, b, &pal.contacts));
+    }
+
     section(ui, "Selected Residue / Atom", |ui| match territory {
         Some(terr) => {
             residue_card(ui, ds, terr, &pal.sides, &pal.chrome);
@@ -47,7 +52,7 @@ fn show_selection_and_diagnostics(ui: &mut Ui, ds: &ViewerDataset, state: &UiSta
             contacts_list(ui, ds, terr, &pal.contacts);
         }
         None => {
-            ui.label("Hover or click any atom or residue territory to inspect.");
+            ui.label("Hover or click any atom, contact or residue territory to inspect.");
         }
     });
 
@@ -545,6 +550,25 @@ fn atom_card(ui: &mut Ui, ds: &ViewerDataset, node: &AtomNode, mode: BFactorMode
         BFactorMode::Crystallographic => format!("B-Factor: {:.1} Å² • Occ: {:.2}", node.b_factor, meta.occupancy),
     });
     ui.label(format!("2D Relaxed (u, v): ({:.2}, {:.2})", node.pos_uv[0], node.pos_uv[1]));
+}
+
+/// Every edge between global atoms `a` and `b` in the active interface.
+fn contact_card(ui: &mut Ui, ds: &ViewerDataset, a: AtomIdx, b: AtomIdx, contacts_pal: &ContactPalette) {
+    let (Some(iface), Some(na), Some(nb)) = (ds.active_interface(), ds.node_by_global_atom(a), ds.node_by_global_atom(b))
+    else {
+        ui.weak("This contact isn't in the active interface.");
+        return;
+    };
+    let name = |n: &AtomNode| ds.meta(n.idx).map_or_else(|| "?".to_owned(), |m| m.residue_atom_label());
+    ui.label(RichText::new(format!("{} ↔ {}", name(na), name(nb))).strong());
+    let joins = |e: &&InterfaceEdge| (e.a, e.b) == (na.idx, nb.idx) || (e.a, e.b) == (nb.idx, na.idx);
+    for e in iface.map.edges.iter().filter(joins) {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(lenses::contact_color(e.kind, contacts_pal), lenses::contact_label(e.kind));
+            ui.weak(if e.is_cross_interface { "cross-interface" } else { "same side" });
+        });
+        ui.label(format!("3D {:.2} Å • 2D {:.2} Å (strain {:+.2} Å)", e.dist_3d_a, e.dist_2d_a, e.strain_2d_a));
+    }
 }
 
 /// Lists cross-interface and same-side contacts made by atoms of `terr`, from that residue's point of view.

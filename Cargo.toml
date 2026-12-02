@@ -12,6 +12,8 @@ default-members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+authors = ["Thomas Hansen"]
+repository = "https://github.com/iamtomhansen/smorgasprot"
 
 [workspace.dependencies]
 glam = { version = "0.29", features = ["serde"] }

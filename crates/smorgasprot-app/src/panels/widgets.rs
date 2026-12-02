@@ -581,7 +581,8 @@ impl PopoverParamEditor<'_> {
     }
 
     /// A single-line text field with reset; returns the edited text if it changed.
-    fn text_field(&mut self, meta: &ParamMeta, current: &str, hint: &str) -> Option<String> {
+    /// A text setting; with `pick_folder`, a Browse… button (desktop only) beside it fills it in.
+    fn text_field(&mut self, meta: &ParamMeta, current: &str, hint: &str, pick_folder: bool) -> Option<String> {
         let baseline = self.next_baseline(meta);
         let target = baseline.text().unwrap_or("").to_owned();
         let mut edited = None;
@@ -589,9 +590,32 @@ impl PopoverParamEditor<'_> {
             edited = Some(target);
         }
         let mut text = edited.clone().unwrap_or_else(|| current.to_owned());
-        let resp = self.ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint));
+        // Only the desktop build has a folder picker to fill this.
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut browsed = None;
+        let resp = self
+            .ui
+            .horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if pick_folder && ui.button("Browse…").on_hover_text("Choose a folder").clicked() {
+                        let start = std::path::Path::new(&text);
+                        let dialog = rfd::FileDialog::new();
+                        let dialog = if start.is_dir() { dialog.set_directory(start) } else { dialog };
+                        browsed = dialog.pick_folder().map(|dir| dir.to_string_lossy().into_owned());
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    let _ = pick_folder;
+                    ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(ui.available_width()))
+                })
+                .inner
+            })
+            .inner;
         if resp.changed() {
             edited = Some(text);
+        }
+        if browsed.is_some() {
+            edited = browsed;
         }
         if edited.is_some() {
             self.changed = true;
@@ -718,14 +742,15 @@ impl ParamVisitor for PopoverParamEditor<'_> {
     }
 
     fn visit_string(&mut self, meta: &ParamMeta, value: &mut String) {
-        if let Some(text) = self.text_field(meta, &value.clone(), "") {
+        if let Some(text) = self.text_field(meta, &value.clone(), "", false) {
             *value = text;
         }
     }
 
     fn visit_path(&mut self, meta: &ParamMeta, value: &mut std::path::PathBuf) {
         let current = value.to_string_lossy().into_owned();
-        if let Some(text) = self.text_field(meta, &current, "not set") {
+        // Every path setting so far is a folder.
+        if let Some(text) = self.text_field(meta, &current, "not set", true) {
             *value = text.into();
         }
     }

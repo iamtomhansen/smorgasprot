@@ -1,5 +1,6 @@
 //! Principle UI panels: side, top, and bottom surrounding the viewport.
 
+pub mod about;
 mod cartography_controls;
 #[cfg(target_arch = "wasm32")]
 pub mod busy_overlay;

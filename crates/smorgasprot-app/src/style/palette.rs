@@ -582,11 +582,6 @@ impl ChromePalette {
     pub fn hinge(&self) -> Color32 {
         self.muted()
     }
-
-    /// Dynamically derived hover highlight ring color.
-    pub fn hover_ring(&self) -> Color32 {
-        highlight(self.accent)
-    }
 }
 
 /// Lightens `c` by blending its RGB channels toward white by `amount` in `[0, 1]`.
@@ -601,9 +596,10 @@ pub fn darken(c: Color32, amount: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(s(c.r()), s(c.g()), s(c.b()), c.a())
 }
 
-/// Brightened highlight tint of `c`.
-pub fn highlight(c: Color32) -> Color32 {
-    lighten(c, 0.25)
+/// Opaque `c` moved toward `toward` by `amount` in `[0, 1]`; marks selection on any colour, light
+/// or dark, where lightening cannot.
+pub fn tint(c: Color32, toward: Color32, amount: f32) -> Color32 {
+    lerp_rgb(c, toward, amount)
 }
 
 /// Wireframe / border shade derived from a mesh or territory fill color.

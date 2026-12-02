@@ -3109,7 +3109,10 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "ehttp",
+ "flate2",
  "glam",
+ "js-sys",
+ "libc",
  "log",
  "png",
  "rfd",
@@ -3118,8 +3121,10 @@ dependencies = [
  "serde_json",
  "smorgasprot-core",
  "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
  "wgpu",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

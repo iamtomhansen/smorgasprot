@@ -199,6 +199,7 @@ fn paint_scene(
         lenses: &state.palette.thresholds,
         bfactor_mode: inputs.bfactor_mode,
         pal: &state.palette,
+        backdrop: state.backdrop(),
         rect,
         hide_unassigned: !inputs.show_non_interface_chains && iface.is_some(),
     };
@@ -308,6 +309,8 @@ struct View<'a> {
     lenses: &'a LensParams,
     bfactor_mode: BFactorMode,
     pal: &'a Palette,
+    /// See [`crate::state::UiState::backdrop`].
+    backdrop: Color32,
     rect: Rect,
     /// Chains in neither group of the active interface are skipped.
     hide_unassigned: bool,
@@ -1308,7 +1311,7 @@ fn paint_gpu_scene(
             ^ ((p.sheet_width_a.to_bits() as u64) << 32);
         extra ^= (p.sheet_thickness_a.to_bits() as u64)
             ^ ((p.sheet_zigzag as u64) << 8)
-            ^ ((p.sheet_arrow_scale.to_bits() as u64) << 12)
+            ^ ((p.arrow_flare.to_bits() as u64) << 12)
             ^ ((p.loop_radius_a.to_bits() as u64) << 24)
             ^ ((p.spline_subdiv as u64) << 48);
         let sig = chain_color_sig(view, ds, inputs.cartoon.color.lens, inputs.cartoon.color.fixed, extra);
@@ -1491,7 +1494,7 @@ fn paint_gpu_scene(
     let texture_id = gpu.render(
         view.rect,
         painter.pixels_per_point(),
-        view.pal.chrome.viewport_bg,
+        view.backdrop,
         view.camera,
         view.frame.to_local_matrix(),
         instance_id,

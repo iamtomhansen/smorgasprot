@@ -8,7 +8,7 @@ pub mod sizing;
 
 pub use channels::{
     AtomSizeMode, BFactorMode, ChainColorLens, ChannelPreset, ColorLens, EdgeColorLens, EdgeWidthLens, LabelBuilder,
-    LabelPosition, LabelValueChannel, NodeStrokeColorLens, ResidueNameStyle, ScalarMetric, TerritoryColorLens,
+    LabelColorLens, LabelPosition, LabelSizeLens, LabelStyle, LabelValueChannel, NodeStrokeColorLens, ResidueNameStyle, ScalarMetric, TerritoryColorLens,
     TerritoryStrokeLens, VisualChannel,
 };
 pub use palette::{

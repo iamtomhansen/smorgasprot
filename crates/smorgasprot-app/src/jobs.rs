@@ -13,6 +13,7 @@ use crate::action::JobAction;
 use crate::console::Console;
 use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
 use crate::files::InputFile;
+use crate::session::SessionView;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -20,10 +21,10 @@ use std::time::Duration;
 
 /// Result of a finished job, applied by the app.
 pub enum JobOutput {
-    /// A newly opened structure, plus how long the load took.
-    Opened { datasets: Vec<ViewerDataset>, elapsed: Duration },
-    /// A computed interface for the dataset with instance id `dataset`.
-    InterfaceBuilt { dataset: u64, target: InterfaceTarget, interface: Box<InterfaceViewData> },
+    /// A newly opened structure, how long the load took, and the view to restore (sessions).
+    Opened { datasets: Vec<ViewerDataset>, elapsed: Duration, view: Option<SessionView> },
+    /// A computed interface for the dataset with instance id `dataset`, and how long it took.
+    InterfaceBuilt { dataset: u64, target: InterfaceTarget, interface: Box<InterfaceViewData>, elapsed: Duration },
     /// A file ready to load: chosen in the browser's picker (`None` if dismissed) or downloaded.
     /// `warning` notes anything that went wrong on the way without stopping the load.
     Received { file: Option<InputFile>, warning: Option<String> },
@@ -261,7 +262,7 @@ mod tests {
     use super::*;
 
     fn opened() -> JobResult {
-        Ok(JobOutput::Opened { datasets: Vec::new(), elapsed: Duration::ZERO })
+        Ok(JobOutput::Opened { datasets: Vec::new(), elapsed: Duration::ZERO, view: None })
     }
 
     fn wait_for(queue: &mut JobQueue) -> Vec<JobResult> {

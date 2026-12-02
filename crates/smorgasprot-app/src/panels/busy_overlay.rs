@@ -24,7 +24,7 @@ pub fn show(ctx: &Context, label: &str) {
                     ui.spinner();
                     ui.label(RichText::new(label).strong());
                 });
-                ui.weak("The browser version works one thread. Waiting for it to finish...");
+                ui.weak("The browser version of SmörgåsProt uses only one thread. Working...");
             });
         });
 }

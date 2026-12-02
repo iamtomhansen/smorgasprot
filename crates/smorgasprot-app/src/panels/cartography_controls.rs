@@ -9,7 +9,7 @@ use super::widgets::{
 use crate::dataset::ViewerDataset;
 use crate::state::{
     AtomLayerStyle, AtomSizeMode, ChannelPreset, ColorLens, EdgeColorLens, EdgeLayerStyle,
-    EdgeWidthLens, LabelBuilder, NodeStrokeColorLens, PresentationCaps, RibbonStyle, SheetColorMode,
+    EdgeWidthLens, LabelBuilder, LabelColorLens, NodeStrokeColorLens, PresentationCaps, RibbonStyle, SheetColorMode,
     TerritoryColorLens, TerritoryLayerStyle, TerritoryStrokeLens, Tween, UiState,
 };
 use egui::{Align, ComboBox, Grid, Layout, RichText, Ui};
@@ -433,6 +433,21 @@ fn label_builder_control(
             choice_combo(ui, &format!("{id_salt}_value_ch"), &mut builder.value_channel);
             ui.label("Position:");
             choice_combo(ui, &format!("{id_salt}_position"), &mut builder.position);
+
+            let style = &mut builder.style;
+            ui.separator();
+            ui.label("Colour:");
+            choice_combo(ui, &format!("{id_salt}_color"), &mut style.color.lens);
+            if style.color.lens == LabelColorLens::Fixed {
+                ui.horizontal(|ui| {
+                    ui.color_edit_button_srgba(&mut style.color.fixed);
+                    ui.label("Label colour");
+                });
+            }
+            ui.label("Size:");
+            choice_combo(ui, &format!("{id_salt}_size"), &mut style.size);
+            ui.add(egui::Slider::new(&mut style.size_scale, 0.5..=3.0).step_by(0.05).text("× scale"));
+            ui.checkbox(&mut style.pill, "Background pill");
         });
     }
 }

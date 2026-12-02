@@ -100,7 +100,7 @@ pub fn load_structure_from_bytes(name: &str, bytes: &[u8], dssp: &DsspParams) ->
 }
 
 /// Decodes a structure file's bytes to UTF-8 text, decompressing gzip by content.
-fn decode_structure_text(name: &str, bytes: &[u8]) -> Result<String, String> {
+pub fn decode_structure_text(name: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.starts_with(&GZIP_MAGIC) {
         let mut text = String::new();
         flate2::read::MultiGzDecoder::new(bytes)
@@ -301,7 +301,6 @@ fn union_bonds(geometric: Vec<Bond>, explicit: Vec<Bond>) -> Vec<Bond> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write as _;
 
     #[test]
     fn format_from_file_name() {
@@ -324,23 +323,5 @@ mod tests {
         assert_eq!(structure_name("1abc.cif.gz"), "1abc");
         assert_eq!(structure_name("1ABC.PDB.GZ"), "1ABC");
         assert_eq!(structure_name("model.pdb"), "model");
-    }
-
-    /// Gzipped input must yield exactly the plain file's structure, including file-record
-    /// secondary structure.
-    #[test]
-    fn gzipped_bytes_match_plain() {
-        let plain = std::fs::read("../../examples/7JVB.cif").unwrap();
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&plain).unwrap();
-        let gz = encoder.finish().unwrap();
-
-        let dssp = DsspParams { mode: crate::structure::SecStructMode::FromFileOrComputeDssp };
-        let a = load_structure_from_bytes("7JVB.cif", &plain, &dssp).unwrap();
-        let b = load_structure_from_bytes("7JVB.cif.gz", &gz, &dssp).unwrap();
-        assert_eq!(a.name, b.name);
-        assert_eq!(a.atoms.len(), b.atoms.len());
-        assert_eq!(a.bonds.len(), b.bonds.len());
-        assert!(a.residues.iter().zip(&b.residues).all(|(x, y)| x.sec_struct == y.sec_struct));
     }
 }

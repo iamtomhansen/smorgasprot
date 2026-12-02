@@ -7,7 +7,7 @@ use crate::icons::{Icon, IconButton};
 use crate::jobs::RunningJob;
 use crate::state::UiState;
 use crate::style::ChromePalette;
-use egui::{Align, Color32, Layout, Ui};
+use egui::{Color32, Ui};
 
 /// Renders the status bar. Running jobs (oldest first) take priority over the console banner, and
 /// the oldest can be cancelled.
@@ -61,9 +61,6 @@ pub fn show(
                 ));
             }
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.weak("Orbit: Left Drag • Pan: Shift+Left / Right Drag • Zoom: Scroll / Pinch • Click gizmo to snap");
-        });
     });
 }
 

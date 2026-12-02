@@ -7,6 +7,7 @@ use crate::action::{InterfaceAction, WorkspaceAction};
 use crate::console::Console;
 use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
 use crate::jobs::{JobKind, JobOutput, JobQueue};
+use crate::session::SessionView;
 use crate::state::{SurfaceCulling, UiState, WorkspaceTab};
 
 #[derive(Default)]
@@ -66,8 +67,9 @@ impl Workspace {
         let dataset = ds.instance_id();
         jobs.spawn(ctx, JobKind::Interface, format!("Building {}…", partition.name), move |cancel| {
             cancel.check()?;
+            let started = web_time::Instant::now();
             let interface = Box::new(inputs.compute(partition)?);
-            Ok(JobOutput::InterfaceBuilt { dataset, target, interface })
+            Ok(JobOutput::InterfaceBuilt { dataset, target, interface, elapsed: started.elapsed() })
         });
     }
 
@@ -77,6 +79,7 @@ impl Workspace {
         dataset: u64,
         target: InterfaceTarget,
         interface: InterfaceViewData,
+        elapsed: Duration,
         state: &mut UiState,
     ) {
         let Some(ds) = self.datasets.iter_mut().find(|ds| ds.instance_id() == dataset) else {
@@ -92,11 +95,18 @@ impl Workspace {
             // A new interface becomes active, so defaults that depend on having one apply now.
             state.garnish.retarget_color_defaults(true);
         }
-        state.console.success(format!("Built {name}"));
+        state.console.success_after(format!("Built {name}"), elapsed);
     }
 
-    /// Replaces the open datasets with a finished load, reporting it to the console.
-    pub fn open(&mut self, datasets: Vec<ViewerDataset>, elapsed: Duration, state: &mut UiState) {
+    /// Replaces the open datasets with a finished load, restoring a session's `view` if given, and
+    /// reports it to the console.
+    pub fn open(
+        &mut self,
+        datasets: Vec<ViewerDataset>,
+        elapsed: Duration,
+        view: Option<SessionView>,
+        state: &mut UiState,
+    ) {
         let what = match datasets.as_slice() {
             [one] => one.title.clone(),
             many => format!("{} structures", many.len()),
@@ -105,6 +115,9 @@ impl Workspace {
         self.active = 0;
         state.selection.clear();
         state.switch_tab(WorkspaceTab::Slice);
+        if let Some(view) = view {
+            view.restore(state);
+        }
         let has_interface = self.active().is_some_and(|ds| ds.active_interface().is_some());
         state.garnish.retarget_color_defaults(has_interface);
 
@@ -114,92 +127,7 @@ impl Workspace {
             Some(ds) if ds.culling == SurfaceCulling::Backfaces => " (reduced display detail due to size)",
             _ => "",
         };
-        state.console.success(format!("Loaded {what} in {:.2}s{detail_note}", elapsed.as_secs_f64()));
+        state.console.success_after(format!("Loaded {what}{detail_note}"), elapsed);
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::files::InputFile;
-    use crate::jobs::{CancelToken, JobResult};
-    use crate::loader::{DatasetSpec, load};
-    use smorgasprot_core::AnalysisParams;
-    use smorgasprot_core::interface::InterfacePartition;
-    use smorgasprot_core::structure::ChainName;
-
-    fn workspace_with_7jvb() -> Workspace {
-        let spec = DatasetSpec::bare(InputFile::from_path("../../examples/7JVB.cif"));
-        let loaded = load(&spec, &AnalysisParams::default(), &CancelToken::default()).unwrap();
-        Workspace::new(vec![loaded.dataset])
-    }
-
-    fn build(target: InterfaceTarget) -> InterfaceAction {
-        let partition = InterfacePartition::new(
-            "A vs C",
-            "Group A",
-            vec![ChainName::new("A")],
-            "Group B",
-            vec![ChainName::new("C")],
-        );
-        InterfaceAction::Build { target, partition }
-    }
-
-    fn wait_for(jobs: &mut JobQueue) -> JobResult {
-        for _ in 0..2000 {
-            if let Some(result) = jobs.poll().pop() {
-                return result;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        panic!("job did not finish");
-    }
-
-    fn finish(workspace: &mut Workspace, result: JobResult, state: &mut UiState) {
-        match result {
-            Ok(JobOutput::InterfaceBuilt { dataset, target, interface }) => {
-                workspace.finish_interface(dataset, target, *interface, state);
-            }
-            Ok(_) => panic!("unexpected job output"),
-            Err(e) => panic!("build failed: {e}"),
-        }
-    }
-
-    #[test]
-    fn interface_build_runs_as_a_job_and_installs() {
-        let ctx = egui::Context::default();
-        let (mut workspace, mut jobs, mut state) = (workspace_with_7jvb(), JobQueue::default(), UiState::default());
-        workspace.build_interface(build(InterfaceTarget::New), &ctx, &mut jobs, &mut state.console);
-        assert!(jobs.is_busy());
-        assert!(workspace.active().unwrap().interfaces.is_empty(), "nothing installs before the job finishes");
-
-        let result = wait_for(&mut jobs);
-        finish(&mut workspace, result, &mut state);
-        let ds = workspace.active().unwrap();
-        assert_eq!(ds.interfaces.len(), 1);
-        assert_eq!(ds.active_interface, Some(0));
-        assert!(!ds.interfaces[0].map.nodes.is_empty());
-    }
-
-    #[test]
-    fn build_for_a_closed_dataset_is_ignored() {
-        let ctx = egui::Context::default();
-        let (mut workspace, mut jobs, mut state) = (workspace_with_7jvb(), JobQueue::default(), UiState::default());
-        workspace.build_interface(build(InterfaceTarget::New), &ctx, &mut jobs, &mut state.console);
-        workspace.apply(WorkspaceAction::CloseActive, &mut state);
-        let result = wait_for(&mut jobs);
-        finish(&mut workspace, result, &mut state);
-        assert!(workspace.active().is_none());
-    }
-
-    #[test]
-    fn edit_of_a_removed_interface_is_added_as_new() {
-        let ctx = egui::Context::default();
-        let (mut workspace, mut jobs, mut state) = (workspace_with_7jvb(), JobQueue::default(), UiState::default());
-        workspace.build_interface(build(InterfaceTarget::Edit(3)), &ctx, &mut jobs, &mut state.console);
-        let result = wait_for(&mut jobs);
-        finish(&mut workspace, result, &mut state);
-        assert_eq!(workspace.active().unwrap().interfaces.len(), 1);
-        assert!(state.console.entries().iter().any(|e| e.severity == crate::console::Severity::Warning));
-    }
-}

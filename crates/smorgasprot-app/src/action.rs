@@ -6,7 +6,6 @@ use crate::dataset::InterfaceTarget;
 use crate::files::InputFile;
 use crate::jobs::JobId;
 use smorgasprot_core::interface::InterfacePartition;
-use crate::loader::DatasetSpec;
 
 /// Commands queued by panels during frame layout; the app routes each group to its handler.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +22,15 @@ pub enum Action {
     Config(ConfigAction),
     /// Handled by [`crate::jobs::JobQueue::apply`].
     Jobs(JobAction),
+    /// Handled by [`crate::session::apply`].
+    Session(SessionAction),
+}
+
+/// Session files; opening one goes through [`LoadAction`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionAction {
+    /// Save the active dataset as a session file.
+    Save,
 }
 
 /// Control of running background jobs.
@@ -49,21 +57,20 @@ pub enum InterfaceAction {
 /// Ways of bringing structures in; each load runs as a background job.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadAction {
-    /// Open a structure file via the native file dialog or the browser's file picker.
+    /// Open a structure or session file via the native file dialog or the browser's file picker.
     OpenDialog,
     /// Fetch entries from the PDB.
     FetchPdb(Vec<PdbId>),
-    /// Load files already in hand (e.g. dropped onto the window).
+    /// Load files already in hand (e.g. dropped onto the window, or the bundled example).
     Files(Vec<InputFile>),
-    /// Load a bundled example structure with its pre-set interface partition.
-    Example(DatasetSpec),
 }
 
 /// Writing the current view or report out of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportAction {
-    /// Capture and save the active viewport as a PNG image.
-    Png,
+    /// Capture and save the active viewport as a PNG image, with a transparent background or the
+    /// viewport's own.
+    Png { transparent: bool },
     /// Write the standalone HTML report for all datasets.
     Html,
 }

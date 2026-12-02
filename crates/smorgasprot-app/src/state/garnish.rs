@@ -82,7 +82,7 @@ pub struct CartoonParams {
     pub helix_smoothing: f32,
     /// Radius of helix cylinders / helical ribbons (Å).
     pub helix_radius_a: f32,
-    /// Taper an arrowhead tip at the C-terminus of detailed helices.
+    /// Draw an arrowhead at the C-terminus of detailed helices.
     pub helix_arrow: bool,
     /// Width of β-sheet ribbons and schematic boxes (Å).
     pub sheet_width_a: f32,
@@ -90,8 +90,8 @@ pub struct CartoonParams {
     pub sheet_thickness_a: f32,
     /// Preserve alternating Cα pleats in β-sheets instead of smoothing into a flat ribbon.
     pub sheet_zigzag: bool,
-    /// Arrowhead width multiplier at the C-terminus of detailed β-strands.
-    pub sheet_arrow_scale: f32,
+    /// Arrowhead shoulder width as a multiple of the ribbon width (helix and β-strand arrows).
+    pub arrow_flare: f32,
     /// Radius of spline-smoothed `Loop` tubes (Å).
     pub loop_radius_a: f32,
     /// Catmull-Rom spline subdivisions per residue.
@@ -107,7 +107,7 @@ impl Default for CartoonParams {
             sheet_width_a: 2.0,
             sheet_thickness_a: 0.42,
             sheet_zigzag: false,
-            sheet_arrow_scale: 1.50,
+            arrow_flare: 1.50,
             loop_radius_a: 0.22,
             spline_subdiv: 3,
         }

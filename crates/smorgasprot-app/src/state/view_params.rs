@@ -4,7 +4,7 @@
 use super::Choice;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
-use smorgasprot_core::param_group;
+use smorgasprot_core::{param_choice, param_group};
 use smorgasprot_core::params::ParamGroup;
 
 /// Preferred rendering backend.
@@ -137,6 +137,11 @@ pub fn default_grid_color() -> Color32 {
     Color32::from_rgb(100, 116, 139)
 }
 
+/// Default colour of hover and selection outlines and the selection tint.
+pub fn default_highlight_color() -> Color32 {
+    Color32::from_rgb(74, 188, 238)
+}
+
 /// All app-side parameter groups; saved in config files.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -145,9 +150,13 @@ pub struct ViewParams {
     pub morph: MorphParams,
     pub grid: GridParams,
     pub overlays: OverlayParams,
+    pub theme: ThemeParams,
     pub viewport_bg: Color32,
     pub dark_viewport_bg: Color32,
     pub grid_color: Color32,
+    pub highlight: HighlightParams,
+    /// Hover and selection outlines, and the tint of selected fills.
+    pub highlight_color: Color32,
     pub opacity: OpacityParams,
     pub atom_draw: AtomDrawParams,
     pub lenses: LensParams,
@@ -163,9 +172,12 @@ impl Default for ViewParams {
             morph: MorphParams::default(),
             grid: GridParams::default(),
             overlays: OverlayParams::default(),
+            theme: ThemeParams::default(),
             viewport_bg: default_viewport_bg(),
             dark_viewport_bg: default_dark_viewport_bg(),
             grid_color: default_grid_color(),
+            highlight: HighlightParams::default(),
+            highlight_color: default_highlight_color(),
             opacity: OpacityParams::default(),
             atom_draw: AtomDrawParams::default(),
             lenses: LensParams::default(),
@@ -178,12 +190,14 @@ impl Default for ViewParams {
 
 impl ViewParams {
     /// All groups in display order, for generic editors.
-    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 10] {
+    pub fn groups_mut(&mut self) -> [&mut dyn ParamGroup; 12] {
         [
+            &mut self.theme,
             &mut self.explode,
             &mut self.morph,
             &mut self.grid,
             &mut self.overlays,
+            &mut self.highlight,
             &mut self.opacity,
             &mut self.atom_draw,
             &mut self.lenses,
@@ -230,6 +244,38 @@ param_group! {
     }
 }
 
+param_choice! {
+    /// Whether the app uses its dark theme.
+    pub enum DarkMode {
+        /// Light during a typical working day (9 am to 5 pm local time), dark otherwise; decided
+        /// when the app starts.
+        Auto("auto", "Auto"),
+        /// Always dark.
+        On("on", "On"),
+        /// Always light.
+        Off("off", "Off"),
+    }
+}
+
+param_group! {
+    /// The app's light or dark theme.
+    pub struct ThemeParams("theme", "Dark Mode") {
+        /// Theme chosen at startup; the View menu can still flip it for the session.
+        mode: DarkMode = DarkMode::Auto, "Dark mode";
+    }
+}
+
+impl DarkMode {
+    /// Whether to start dark. `Auto` reads the local clock; dark if the time is unavailable.
+    pub fn resolve(self) -> bool {
+        match self {
+            Self::Auto => crate::clock::now().is_none_or(|t| !(9..17).contains(&t.hour)),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
 impl GridParams {
     /// Spacing (Å) between grid lines, floored so the grid never gets absurdly dense.
     pub fn step_a(&self) -> f32 {
@@ -239,6 +285,18 @@ impl GridParams {
     /// Whether the grid draws at all: shown, and neither invisible nor empty.
     pub fn visible(&self) -> bool {
         self.show && self.alpha > 0.004 && self.grid_extent_a > 0.0
+    }
+}
+
+param_group! {
+    /// Outlines around hovered and selected items, and the tint of selected fills (Sandwich).
+    pub struct HighlightParams("highlight", "Highlights") {
+        /// Outline width around the hovered atom (px).
+        hover_width_px: f32 = 1.5, 0.5..=6.0, "Hover outline width", "px";
+        /// Outline width around a selected atom, contact or territory (px).
+        selection_width_px: f32 = 2.5, 0.5..=8.0, "Selection outline width", "px";
+        /// How far a selected item's colour moves toward the highlight colour.
+        selection_tint: f32 = 0.35, 0.0..=1.0, "Selection tint", "";
     }
 }
 

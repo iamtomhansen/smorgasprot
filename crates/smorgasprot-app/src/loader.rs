@@ -1,4 +1,5 @@
-//! Turns a structure file plus chain grouping into a render-ready `ViewerDataset`.
+//! Turns a structure file plus interface definitions (or a session file) into a render-ready
+//! `ViewerDataset`.
 //! Runs the full core pipeline (parse → group → interface map → surfaces); expensive, call once per load.
 
 use crate::action::LoadAction;
@@ -7,6 +8,7 @@ use crate::dataset::ViewerDataset;
 use crate::fetch::{FetchParams, PdbId};
 use crate::files::{FileKind, InputFile};
 use crate::jobs::{CancelToken, JobKind, JobOutput, JobQueue};
+use crate::session::Session;
 use smorgasprot_core::{AnalysisParams, interface::InterfacePartition};
 use smorgasprot_core::structure::{ChainName, Structure, load_structure_from_bytes};
 
@@ -14,50 +16,19 @@ use smorgasprot_core::structure::{ChainName, Structure, load_structure_from_byte
 pub const GROUP_A_NAME: &str = "Group A";
 pub const GROUP_B_NAME: &str = "Group B";
 
-/// A bundled example structure and its pre-set interface.
-struct Example {
-    id: &'static str,
-    title: &'static str,
-    /// File name under `examples/`.
-    file_name: &'static str,
-    /// (Group A, Group B) chains, or `None` to open as a bare complex.
-    chains: Option<(&'static str, &'static str)>,
-}
+/// Title of the bundled example session, for the welcome screen.
+pub const EXAMPLE_TITLE: &str = "13AJ: cryo-EM structure of E. coli catalase HPII";
+/// The bundled example, embedded so it opens offline and on the web.
+const EXAMPLE_SESSION: (&str, &[u8]) = ("13AJ.smorg", include_bytes!("../../../examples/13AJ.smorg"));
 
-const EXAMPLES: [Example; 3] = [
-    Example {
-        id: "7JVB",
-        title: "examples/7JVB.cif — 4-Chain Assembly (Chains A, C, B, D)",
-        file_name: "7JVB.cif",
-        chains: Some(("A", "C")),
-    },
-    Example {
-        id: "LatentX",
-        title: "examples/fold_r8s15_mp3_model_0.cif — 2-Chain Complex (Chains A, B)",
-        file_name: "fold_r8s15_mp3_model_0.cif",
-        chains: Some(("B", "A")),
-    },
-    Example {
-        id: "8DCK",
-        title: "examples/8DCK.cif — 24-Chain Assembly (Chains A–X)",
-        file_name: "8DCK.cif",
-        chains: None,
-    },
-];
-
-/// The web build has no filesystem, so it embeds only the smallest example.
-#[cfg(target_arch = "wasm32")]
-const EMBEDDED_EXAMPLE: (&str, &[u8]) =
-    ("fold_r8s15_mp3_model_0.cif", include_bytes!("../../../examples/fold_r8s15_mp3_model_0.cif"));
-
-/// What to load: a structure file and which chains form each side of the interface.
+/// What to load: a structure file and the interfaces to build on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DatasetSpec {
     pub id: String,
     pub title: String,
     pub file: InputFile,
-    pub group_a_chains: Vec<ChainName>,
-    pub group_b_chains: Vec<ChainName>,
+    /// Interface definitions; atom membership is (re)evaluated on the loaded structure.
+    pub partitions: Vec<InterfacePartition>,
 }
 
 impl DatasetSpec {
@@ -67,8 +38,13 @@ impl DatasetSpec {
             id: path.to_owned(),
             title: format!("{path} (Group A: {chain_a} vs Group B: {chain_b})"),
             file: InputFile::from_path(path),
-            group_a_chains: vec![ChainName::new(chain_a)],
-            group_b_chains: vec![ChainName::new(chain_b)],
+            partitions: vec![InterfacePartition::new(
+                path,
+                GROUP_A_NAME,
+                vec![ChainName::new(chain_a)],
+                GROUP_B_NAME,
+                vec![ChainName::new(chain_b)],
+            )],
         }
     }
 
@@ -78,45 +54,15 @@ impl DatasetSpec {
             id: file.display_name().to_owned(),
             title: format!("{} (Bare complex)", file.name),
             file,
-            group_a_chains: Vec::new(),
-            group_b_chains: Vec::new(),
+            partitions: Vec::new(),
         }
     }
-
-    /// Bundled examples available on this platform: those present under `./examples` natively,
-    /// or the embedded one on the web.
-    pub fn builtin_examples() -> Vec<Self> {
-        EXAMPLES
-            .into_iter()
-            .filter_map(|Example { id, title, file_name, chains }| {
-                let (group_a_chains, group_b_chains) = match chains {
-                    Some((a, b)) => (vec![ChainName::new(a)], vec![ChainName::new(b)]),
-                    None => (Vec::new(), Vec::new()),
-                };
-                Some(Self {
-                    id: id.to_owned(),
-                    title: title.to_owned(),
-                    file: example_file(file_name)?,
-                    group_a_chains,
-                    group_b_chains,
-                })
-            })
-            .collect()
-    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn example_file(file_name: &str) -> Option<InputFile> {
-    let path = format!("examples/{file_name}");
-    std::path::Path::new(&path).exists().then(|| InputFile::from_path(path))
-}
-
-#[cfg(target_arch = "wasm32")]
-fn example_file(file_name: &str) -> Option<InputFile> {
-    // Cached because the welcome screen lists examples every frame.
-    static BYTES: std::sync::OnceLock<std::sync::Arc<[u8]>> = std::sync::OnceLock::new();
-    let (name, bytes) = EMBEDDED_EXAMPLE;
-    (file_name == name).then(|| InputFile::from_bytes(name, BYTES.get_or_init(|| bytes.into()).clone()))
+/// The bundled example session file.
+pub fn example_session() -> InputFile {
+    let (name, bytes) = EXAMPLE_SESSION;
+    InputFile::from_bytes(name, bytes.into())
 }
 
 /// A loaded dataset plus the parsed complex it came from (kept for live recomputation).
@@ -151,18 +97,19 @@ pub fn apply(
         }
         LoadAction::Files(files) => {
             // One structure is open at a time until the scene builder lands.
-            let (mut structures, others): (Vec<_>, Vec<_>) =
-                files.into_iter().partition(|f| f.kind() == FileKind::Structure);
-            if structures.is_empty() {
+            let (mut openable, others): (Vec<_>, Vec<_>) =
+                files.into_iter().partition(|f| f.kind() != FileKind::Unknown);
+            if openable.is_empty() {
                 if !others.is_empty() {
-                    console.warning(
-                        "Only PDB/mmCIF structure files can be opened here (session files aren't supported yet).",
-                    );
+                    console.warning(format!(
+                        "Only PDB/mmCIF structure files and .{} sessions can be opened.",
+                        crate::session::EXTENSION
+                    ));
                 }
                 return;
             }
-            let file = structures.remove(0);
-            let skipped: Vec<String> = structures.iter().chain(&others).map(|f| f.name.clone()).collect();
+            let file = openable.remove(0);
+            let skipped: Vec<String> = openable.iter().chain(&others).map(|f| f.name.clone()).collect();
             if !skipped.is_empty() {
                 console.warning(format!(
                     "Opening {}; one file can be open at a time, so {} was ignored.",
@@ -170,16 +117,15 @@ pub fn apply(
                     skipped.join(", ")
                 ));
             }
-            spawn_file(ctx, jobs, file, analysis);
+            open_file(ctx, jobs, file, analysis);
         }
-        LoadAction::Example(spec) => spawn_load(ctx, jobs, spec, analysis),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, analysis: &AnalysisParams) {
-    if let Some(file) = crate::files::dialogs::pick_structure() {
-        spawn_file(ctx, jobs, file, analysis);
+    if let Some(file) = crate::files::dialogs::pick_openable() {
+        open_file(ctx, jobs, file, analysis);
     }
 }
 
@@ -192,7 +138,7 @@ fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisPar
     jobs.spawn_with(ctx, JobKind::Pick, "Choosing a file…", |completer| {
         wasm_bindgen_futures::spawn_local(async move {
             let picked = rfd::AsyncFileDialog::new()
-                .add_filter("PDB / mmCIF", crate::files::STRUCTURE_EXTENSIONS)
+                .add_filter("Structures and sessions", &crate::files::openable_extensions())
                 .pick_file()
                 .await;
             let file = match picked {
@@ -238,6 +184,43 @@ fn fetch_entry(ctx: &egui::Context, jobs: &mut JobQueue, id: PdbId, params: &Fet
     });
 }
 
+/// Opens `file` as a session or, otherwise, as a bare structure.
+fn open_file(ctx: &egui::Context, jobs: &mut JobQueue, file: InputFile, analysis: &AnalysisParams) {
+    match file.kind() {
+        FileKind::Session => spawn_session(ctx, jobs, file),
+        _ => spawn_file(ctx, jobs, file, analysis),
+    }
+}
+
+/// Spawns a background load of session `file`, rebuilding its interfaces with the analysis
+/// parameters it was saved with.
+fn spawn_session(ctx: &egui::Context, jobs: &mut JobQueue, file: InputFile) {
+    jobs.cancel_kind(JobKind::Load);
+    jobs.cancel_kind(JobKind::Interface);
+    let label = format!("Opening {}…", file.name);
+    jobs.spawn(ctx, JobKind::Load, label, move |cancel| {
+        let started = web_time::Instant::now();
+        let mut session = Session::decode(&file.name, &file.read()?)?;
+        let active = session.active_interface;
+        let view = std::mem::take(&mut session.view);
+        let presentation = session.presentation.take();
+        let (spec, analysis) = session.into_spec();
+        let saved = spec.partitions.len();
+        let mut dataset = load(&spec, &analysis, cancel)?.dataset;
+        if dataset.interfaces.len() != saved {
+            return Err(format!("Couldn't rebuild the interfaces saved in {}", file.name));
+        }
+        if let Some(active) = active.filter(|&i| i < saved) {
+            dataset.active_interface = Some(active);
+        }
+        if let Some(presentation) = presentation {
+            cancel.check()?;
+            presentation.apply(&mut dataset);
+        }
+        Ok(JobOutput::Opened { datasets: vec![dataset], elapsed: started.elapsed(), view: Some(view) })
+    });
+}
+
 /// Spawns a background load of `file` as a bare complex.
 fn spawn_file(ctx: &egui::Context, jobs: &mut JobQueue, file: InputFile, analysis: &AnalysisParams) {
     spawn_load(ctx, jobs, DatasetSpec::bare(file), analysis);
@@ -253,12 +236,12 @@ fn spawn_load(ctx: &egui::Context, jobs: &mut JobQueue, spec: DatasetSpec, analy
     jobs.spawn(ctx, JobKind::Load, label, move |cancel| {
         let started = web_time::Instant::now();
         let loaded = load(&spec, &analysis, cancel)?;
-        Ok(JobOutput::Opened { datasets: vec![loaded.dataset], elapsed: started.elapsed() })
+        Ok(JobOutput::Opened { datasets: vec![loaded.dataset], elapsed: started.elapsed(), view: None })
     });
 }
 
 /// Parses, groups, maps, and meshes one structure.
-/// If no interface chains are requested (or the requested chains form no interface, e.g. a monomer),
+/// If no interfaces are requested (or the requested ones fail to build, e.g. on a monomer),
 /// loads the structure as a bare 3D complex with zero interfaces. Stops between stages once
 /// `cancel` is set.
 pub fn load(spec: &DatasetSpec, params: &AnalysisParams, cancel: &CancelToken) -> Result<Loaded, String> {
@@ -267,24 +250,22 @@ pub fn load(spec: &DatasetSpec, params: &AnalysisParams, cancel: &CancelToken) -
     let complex = load_structure_from_bytes(&spec.file.name, &bytes, &params.dssp)
         .map_err(|e| format!("Failed to load {}: {e}", spec.file.display_name()))?;
     cancel.check()?;
-    let partitions = if spec.group_a_chains.is_empty() || spec.group_b_chains.is_empty() {
-        Vec::new()
-    } else {
-        vec![InterfacePartition::from_chains(
-            &complex,
-            &spec.id,
-            GROUP_A_NAME,
-            spec.group_a_chains.clone(),
-            GROUP_B_NAME,
-            spec.group_b_chains.clone(),
-        )]
-    };
+    let partitions: Vec<InterfacePartition> = spec
+        .partitions
+        .iter()
+        .cloned()
+        .map(|mut partition| {
+            partition.recompute_membership(&complex);
+            partition
+        })
+        .collect();
 
-    let dataset = match ViewerDataset::new(&spec.id, &spec.title, &complex, partitions, params) {
+    let source = InputFile::from_bytes(spec.file.name.clone(), bytes);
+    let dataset = match ViewerDataset::new(&spec.id, &spec.title, source.clone(), &complex, partitions, params) {
         Ok(ds) => ds,
         Err(_) => {
             cancel.check()?;
-            ViewerDataset::new(&spec.id, &spec.title, &complex, Vec::new(), params)?
+            ViewerDataset::new(&spec.id, &spec.title, source, &complex, Vec::new(), params)?
         }
     };
     Ok(Loaded { dataset, complex })

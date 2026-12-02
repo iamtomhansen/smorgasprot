@@ -14,6 +14,7 @@ mod scale_bar;
 use crate::dataset::ViewerDataset;
 use crate::render::GpuSurfaceRenderer;
 use crate::state::{RenderingSettings, UiState, WorkspaceTab};
+use cartography_scene::Pick;
 use egui::{CursorIcon, PointerButton, Sense, Ui};
 
 /// Allocates the remaining space in `ui` and renders the active tab's scene.
@@ -27,7 +28,7 @@ pub fn show(
 ) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, state.palette.chrome.viewport_bg);
+    painter.rect_filled(rect, 0.0, state.backdrop());
 
     // A hidden gizmo takes no input either.
     let show_gizmo = state.view_params.overlays.show_orientation;
@@ -57,30 +58,30 @@ pub fn show(
 
     match state.active_tab {
         WorkspaceTab::Slice => {
-            state.selection.hovered_atom = None;
+            state.selection.clear_hover();
             complex_scene::paint(&painter, rect, ds, state, rendering, gpu_surfaces);
         }
         WorkspaceTab::Cartography => {
             let nodes = cartography_scene::project_nodes(ds, rect, &state.cartography);
 
-            // Hover picking is skipped over the gizmo so caps stay clickable.
-            let hovered_node = pointer
+            // What the pointer is over is what a click would select, so hover previews it. Picking
+            // is skipped over the gizmo so caps stay clickable.
+            let picked = pointer
                 .filter(|_| !over_gizmo)
-                .and_then(|p| cartography_scene::pick_atom(ds, &state.cartography, &nodes, p))
-                .and_then(|idx| ds.node(idx));
-            state.selection.hovered_atom = hovered_node.map(|n| n.global_atom);
+                .map_or(Pick::Background, |p| cartography_scene::pick(&painter, rect, ds, state, &nodes, p));
+            let targets = picked.targets(ds);
+            let sel = &mut state.selection;
+            (sel.hovered_atom, sel.hovered_residue, sel.hovered_edge) = targets;
 
-            // Clicking an atom selects its residue globally across workspaces; clicking empty space clears it.
+            // Clicking an atom selects it and its residue (globally across workspaces), an edge its
+            // contact, a territory its residue; clicking empty space clears the selection.
             if response.clicked() && !over_gizmo {
-                state.selection.selected_atom = hovered_node.map(|n| n.global_atom);
-                state.selection.selected_residue = hovered_node
-                    .and_then(|n| ds.territory(n.territory))
-                    .map(|t| t.global_residue);
+                (sel.selected_atom, sel.selected_residue, sel.selected_edge) = targets;
             }
             cartography_scene::paint(&painter, rect, ds, state, rendering, &nodes, gpu_surfaces);
         }
         WorkspaceTab::Garnish => {
-            state.selection.hovered_atom = None;
+            state.selection.clear_hover();
             complex_scene::paint_garnish(&painter, rect, ds, state, rendering, gpu_surfaces);
         }
     }

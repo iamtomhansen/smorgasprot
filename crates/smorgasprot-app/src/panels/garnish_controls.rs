@@ -213,7 +213,7 @@ pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
                         ui.add(Slider::new(&mut p.sheet_thickness_a, 0.2..=1.0).step_by(0.05).text("Sheet thickness (Å)"));
                         if pres.quality == CartoonQuality::Detailed {
                             ui.checkbox(&mut p.sheet_zigzag, "Sheet zig-zag pleat");
-                            ui.add(Slider::new(&mut p.sheet_arrow_scale, 1.0..=2.2).step_by(0.05).text("Sheet arrow scale"));
+                            ui.add(Slider::new(&mut p.arrow_flare, 1.0..=2.2).step_by(0.05).text("Arrow flare"));
                         }
                         ui.add(Slider::new(&mut p.loop_radius_a, 0.1..=0.8).step_by(0.02).text("Loop radius (Å)"));
                         ui.add(Slider::new(&mut p.spline_subdiv, 1..=6).text("Spline subdiv"));

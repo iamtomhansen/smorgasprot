@@ -2,6 +2,7 @@
 //! Each enum implements [`Choice`] so UI controls and popovers can render them generically.
 
 use crate::state::Choice;
+use egui::Color32;
 use serde::{Deserialize, Serialize};
 
 /// Bindings for one customizable visual channel: active lens, fixed value, and built-in defaults for reset.
@@ -539,6 +540,120 @@ impl Choice for LabelPosition {
     }
 }
 
+/// Data projection assigned to a text label's colour.
+#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LabelColorLens {
+    /// The theme's text colour.
+    #[default]
+    Ink,
+    Fixed,
+    /// The labelled atom's or territory's own fill colour.
+    MatchFill,
+    BuriedSasa,
+    Mobility,
+    AliphaticScore,
+    ClashSeverity,
+}
+
+impl LabelColorLens {
+    /// Returns the underlying [`ScalarMetric`] if this lens is data-driven.
+    pub const fn scalar_metric(self) -> Option<ScalarMetric> {
+        match self {
+            Self::BuriedSasa => Some(ScalarMetric::BuriedSasa),
+            Self::Mobility => Some(ScalarMetric::Mobility),
+            Self::AliphaticScore => Some(ScalarMetric::AliphaticScore),
+            Self::ClashSeverity => Some(ScalarMetric::ClashSeverity),
+            Self::Ink | Self::Fixed | Self::MatchFill => None,
+        }
+    }
+}
+
+impl Choice for LabelColorLens {
+    const ALL: &'static [Self] = &[
+        Self::Ink,
+        Self::Fixed,
+        Self::MatchFill,
+        Self::BuriedSasa,
+        Self::Mobility,
+        Self::AliphaticScore,
+        Self::ClashSeverity,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ink => "Theme text",
+            Self::Fixed => "Fixed",
+            Self::MatchFill => "Match fill",
+            Self::BuriedSasa => "Buried ΔSASA",
+            Self::Mobility => "B-Factor / pLDDT",
+            Self::AliphaticScore => "Aliphatic Burial Score",
+            Self::ClashSeverity => "Worst Steric Clash Overlap",
+        }
+    }
+}
+
+/// Data projection assigned to a text label's size.
+#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum LabelSizeLens {
+    #[default]
+    Fixed,
+    BuriedSasa,
+    Mobility,
+    AliphaticScore,
+    ClashSeverity,
+}
+
+impl LabelSizeLens {
+    /// Returns the underlying [`ScalarMetric`] if this lens is data-driven.
+    pub const fn scalar_metric(self) -> Option<ScalarMetric> {
+        match self {
+            Self::BuriedSasa => Some(ScalarMetric::BuriedSasa),
+            Self::Mobility => Some(ScalarMetric::Mobility),
+            Self::AliphaticScore => Some(ScalarMetric::AliphaticScore),
+            Self::ClashSeverity => Some(ScalarMetric::ClashSeverity),
+            Self::Fixed => None,
+        }
+    }
+}
+
+impl Choice for LabelSizeLens {
+    const ALL: &'static [Self] =
+        &[Self::Fixed, Self::BuriedSasa, Self::Mobility, Self::AliphaticScore, Self::ClashSeverity];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Fixed => "Fixed",
+            Self::BuriedSasa => "Buried ΔSASA",
+            Self::Mobility => "B-Factor / pLDDT",
+            Self::AliphaticScore => "Aliphatic Burial Score",
+            Self::ClashSeverity => "Worst Steric Clash Overlap",
+        }
+    }
+}
+
+/// How a text label is drawn: colour and size (each fixed or data-driven) and a background pill.
+#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct LabelStyle {
+    pub color: VisualChannel<LabelColorLens, Color32>,
+    pub size: LabelSizeLens,
+    /// Multiplies the zoom-scaled base size.
+    pub size_scale: f32,
+    /// A rounded backdrop in the viewport colour behind the text, for legibility.
+    pub pill: bool,
+}
+
+impl Default for LabelStyle {
+    fn default() -> Self {
+        Self {
+            color: VisualChannel::new(LabelColorLens::Ink, Color32::from_rgb(30, 41, 59)),
+            size: LabelSizeLens::Fixed,
+            size_scale: 1.0,
+            pill: false,
+        }
+    }
+}
+
 /// Composable builder for atom node or residue territory text labels.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -551,6 +666,7 @@ pub struct LabelBuilder {
     pub show_sec_struct: bool,
     pub value_channel: LabelValueChannel,
     pub position: LabelPosition,
+    pub style: LabelStyle,
 }
 
 impl Default for LabelBuilder {
@@ -571,6 +687,7 @@ impl LabelBuilder {
             show_sec_struct: false,
             value_channel: LabelValueChannel::Off,
             position: LabelPosition::Center,
+            style: LabelStyle::default(),
         }
     }
 
@@ -585,6 +702,7 @@ impl LabelBuilder {
             show_sec_struct: false,
             value_channel: LabelValueChannel::Off,
             position: LabelPosition::Top,
+            style: LabelStyle::default(),
         }
     }
 }

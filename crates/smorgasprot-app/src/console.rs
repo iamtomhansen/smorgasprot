@@ -1,6 +1,9 @@
 //! In-app console: a timestamped log that handlers and panels write to. The status bar shows the
 //! newest entry as a banner; the console window shows the full history.
 
+use crate::clock::{self, LocalTime};
+use std::time::Duration;
+
 /// Oldest entries are dropped beyond this many.
 const MAX_ENTRIES: usize = 500;
 /// Longest entry kept, in characters; egui lays out displayed text every frame, so a runaway
@@ -16,10 +19,15 @@ pub enum Severity {
     Error,
 }
 
-/// One logged message, stamped with egui time (seconds).
+/// One logged message.
 #[derive(Clone, Debug)]
 pub struct ConsoleEntry {
+    /// egui time (s) when logged; drives the status-bar banner's expiry.
     pub time: f64,
+    /// Local time of day when logged, if the platform reports it.
+    pub clock: Option<LocalTime>,
+    /// How long the reported work took, for entries that finish timed work.
+    pub elapsed: Option<Duration>,
     pub severity: Severity,
     pub text: String,
 }
@@ -41,7 +49,15 @@ impl Console {
     }
 
     pub fn log(&mut self, severity: Severity, text: impl Into<String>) {
-        let mut text = text.into();
+        self.push(severity, text.into(), None);
+    }
+
+    /// Logs the success of work that took `elapsed`.
+    pub fn success_after(&mut self, text: impl Into<String>, elapsed: Duration) {
+        self.push(Severity::Success, text.into(), Some(elapsed));
+    }
+
+    fn push(&mut self, severity: Severity, mut text: String, elapsed: Option<Duration>) {
         if let Some((cut, _)) = text.char_indices().nth(MAX_ENTRY_CHARS) {
             let dropped = text[cut..].chars().count();
             text.truncate(cut);
@@ -51,7 +67,7 @@ impl Console {
             self.entries.remove(0);
             self.dismissed_through = self.dismissed_through.saturating_sub(1);
         }
-        self.entries.push(ConsoleEntry { time: self.now, severity, text });
+        self.entries.push(ConsoleEntry { time: self.now, clock: clock::now(), elapsed, severity, text });
     }
 
     pub fn info(&mut self, text: impl Into<String>) {

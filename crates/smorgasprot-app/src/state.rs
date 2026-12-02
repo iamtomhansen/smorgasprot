@@ -10,7 +10,7 @@ pub mod view_params;
 
 pub use crate::style::{
     AtomSizeMode, BFactorMode, ChainColorLens, ChannelPreset, ColorLens, EdgeColorLens, EdgeWidthLens, LabelBuilder,
-    LabelValueChannel, NodeStrokeColorLens, ResidueNameStyle, ScalarMetric, TerritoryColorLens, TerritoryStrokeLens,
+    LabelColorLens, LabelValueChannel, NodeStrokeColorLens, ResidueNameStyle, ScalarMetric, TerritoryColorLens, TerritoryStrokeLens,
     VisualChannel,
 };
 pub use cartography::{
@@ -27,7 +27,7 @@ pub use presentation::{
 pub use slice::{BoundaryLayerStyle, InterfaceDisplayMode, SliceViewSettings};
 pub use tween::Tween;
 pub use view_params::{
-    AtomDrawParams, ConfigParams, ExplodeParams, GridParams, LensParams, MorphParams, NavigationParams,
+    AtomDrawParams, ConfigParams, ExplodeParams, GridParams, HighlightParams, LensParams, MorphParams, NavigationParams,
     OpacityParams, RenderBackend, RenderingSettings, StatusParams, TransparencyMode, ViewParams,
 };
 
@@ -64,6 +64,7 @@ pub struct PanelVisibility {
     pub status_bar: bool,
     pub preferences: bool,
     pub console: bool,
+    pub about: bool,
 }
 
 impl Default for PanelVisibility {
@@ -74,6 +75,7 @@ impl Default for PanelVisibility {
             status_bar: true,
             preferences: false,
             console: false,
+            about: false,
         }
     }
 }
@@ -93,6 +95,8 @@ pub struct UiState {
     /// Messages from handlers and panels; the status bar shows the newest.
     pub console: Console,
     pub dialogs: Dialogs,
+    /// This frame is drawn for a transparent PNG capture, so the viewport has no background.
+    pub transparent_capture: bool,
 }
 
 /// Modal-style dialogs; each is `Some` with its in-progress input while open.
@@ -120,11 +124,18 @@ impl Default for UiState {
             palette: Palette::load_default(),
             console: Console::default(),
             dialogs: Dialogs::default(),
+            transparent_capture: false,
         }
     }
 }
 
 impl UiState {
+    /// What fills the viewport behind the scene: its background colour, or nothing while capturing
+    /// a transparent PNG. Colours derived from the background keep using the palette's.
+    pub fn backdrop(&self) -> egui::Color32 {
+        if self.transparent_capture { egui::Color32::TRANSPARENT } else { self.palette.chrome.viewport_bg }
+    }
+
     /// Camera of the currently active workspace tab.
     pub fn active_camera(&self) -> &CameraState {
         match self.active_tab {
@@ -185,10 +196,45 @@ pub struct Selection {
     pub selected_atom: Option<AtomIdx>,
     pub selected_residue: Option<ResidueIdx>,
     pub selected_chain: Option<ChainIdx>,
+    /// The selected Sandwich contact, as its endpoints' global atoms ([`Self::edge_key`] order).
+    /// Every edge between them counts as selected, since a pair can touch in several ways.
+    pub selected_edge: Option<(AtomIdx, AtomIdx)>,
+    /// The Sandwich contact under the pointer, keyed like [`Self::selected_edge`].
+    pub hovered_edge: Option<(AtomIdx, AtomIdx)>,
+    /// The residue whose territory (or atom) is under the pointer in Sandwich.
+    pub hovered_residue: Option<ResidueIdx>,
 }
 
 impl Selection {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    /// Forgets what is under the pointer (outside Sandwich, nothing is hover-picked).
+    pub fn clear_hover(&mut self) {
+        (self.hovered_atom, self.hovered_residue, self.hovered_edge) = (None, None, None);
+    }
+
+    /// The endpoints of an edge, lower atom first, as [`Self::selected_edge`] stores them.
+    pub fn edge_key(a: AtomIdx, b: AtomIdx) -> (AtomIdx, AtomIdx) {
+        if a.0 <= b.0 { (a, b) } else { (b, a) }
+    }
+
+    pub fn is_edge_selected(&self, a: AtomIdx, b: AtomIdx) -> bool {
+        self.selected_edge == Some(Self::edge_key(a, b))
+    }
+
+    pub fn is_edge_hovered(&self, a: AtomIdx, b: AtomIdx) -> bool {
+        self.hovered_edge == Some(Self::edge_key(a, b))
+    }
+
+    /// Whether `atom` is an endpoint of the selected edge.
+    pub fn is_edge_endpoint(&self, atom: AtomIdx) -> bool {
+        self.selected_edge.is_some_and(|(a, b)| a == atom || b == atom)
+    }
+
+    /// Whether `atom` is an endpoint of the hovered edge.
+    pub fn is_hovered_edge_endpoint(&self, atom: AtomIdx) -> bool {
+        self.hovered_edge.is_some_and(|(a, b)| a == atom || b == atom)
     }
 }

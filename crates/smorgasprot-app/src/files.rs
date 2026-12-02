@@ -4,10 +4,6 @@
 use smorgasprot_core::structure::StructureFormat;
 use std::sync::Arc;
 
-/// Session file suffix; kept in sync with `persistence::session::FILE_SUFFIX` (not
-/// depended on directly since session persistence isn't wired up yet).
-const FILE_SUFFIX: &str = ".smorgasprot.json";
-
 /// What a file contains, judged by its name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FileKind {
@@ -42,7 +38,7 @@ impl InputFile {
 
     pub fn kind(&self) -> FileKind {
         let lower = self.name.to_ascii_lowercase();
-        if lower.ends_with(FILE_SUFFIX) || lower.ends_with(".json") {
+        if lower.rsplit_once('.').is_some_and(|(_, ext)| ext == crate::session::EXTENSION) {
             FileKind::Session
         } else if StructureFormat::from_file_name(&lower).is_some() {
             FileKind::Structure
@@ -87,34 +83,35 @@ pub fn is_hovering_files(ctx: &egui::Context) -> bool {
 /// Extensions offered by structure file pickers (`gz` because filters match only the last one).
 pub const STRUCTURE_EXTENSIONS: &[&str] = &["pdb", "pdb1", "ent", "cif", "mmcif", "gz"];
 
+/// Extensions of every file the Open picker accepts: structures and sessions.
+pub fn openable_extensions() -> Vec<&'static str> {
+    STRUCTURE_EXTENSIONS.iter().copied().chain([crate::session::EXTENSION]).collect()
+}
+
 /// Native file dialogs; they block the UI thread while open, which is acceptable for modal pickers.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dialogs {
-    use super::{FILE_SUFFIX, InputFile, STRUCTURE_EXTENSIONS};
+    use super::{InputFile, STRUCTURE_EXTENSIONS, openable_extensions};
+    use crate::session::EXTENSION as SESSION_EXTENSION;
     use std::path::PathBuf;
 
-    pub fn pick_structure() -> Option<InputFile> {
+    /// Picks a structure or session file.
+    pub fn pick_openable() -> Option<InputFile> {
         rfd::FileDialog::new()
-            .set_title("Open Structure")
+            .set_title("Open")
+            .add_filter("Structures and sessions", &openable_extensions())
             .add_filter("PDB / mmCIF", STRUCTURE_EXTENSIONS)
+            .add_filter("SmörgåsProt session", &[SESSION_EXTENSION])
             .add_filter("All files", &["*"])
             .pick_file()
             .map(|p| InputFile::from_path(p.to_string_lossy().into_owned()))
     }
 
-    pub fn pick_session() -> Option<InputFile> {
-        rfd::FileDialog::new()
-            .set_title("Open Session")
-            .add_filter("Smorgasprot session", &["json"])
-            .pick_file()
-            .map(|p| InputFile::from_path(p.to_string_lossy().into_owned()))
-    }
-
-    pub fn pick_session_save() -> Option<PathBuf> {
+    pub fn pick_session_save(default_name: &str) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title("Save Session")
-            .add_filter("Smorgasprot session", &["json"])
-            .set_file_name(format!("session{FILE_SUFFIX}"))
+            .add_filter("SmörgåsProt session", &[SESSION_EXTENSION])
+            .set_file_name(default_name)
             .save_file()
     }
 

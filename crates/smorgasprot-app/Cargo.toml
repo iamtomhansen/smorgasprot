@@ -3,6 +3,8 @@ name = "smorgasprot-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Interactive 2D/3D protein interface cartography & triage GUI"
 
 [dependencies]
@@ -22,6 +24,16 @@ ron = "0.8"
 # `std::time::Instant` panics on wasm32; this reads `performance.now()` there and is `std` natively.
 web-time = "1.1"
 ehttp = "0.7.3"
+# Session files are gzipped JSON.
+flate2 = "1.1"
+
+# Local time for the automatic theme (`state::view_params::local_hour`); both are already in the
+# dependency tree through eframe.
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = { version = "0.31", features = ["persistence", "wgpu"] }
@@ -31,5 +43,8 @@ rfd = "0.18"
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "persistence", "wgpu", "web_screen_reader"] }
 wgpu = { version = "24.0", features = ["webgl"] }
 wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+# Saving a session in the browser triggers a download of an in-memory blob.
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "Document", "Element", "EventTarget", "HtmlAnchorElement", "HtmlElement", "Node", "Url", "Window"] }
 rfd = "0.18"
 log = "0.4"

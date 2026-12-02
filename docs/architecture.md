@@ -6,7 +6,7 @@ Two-crate Rust workspace. `smorgasprot-core` is the analysis engine: pure data i
 smorgasprot/
 ├── design.md                 Vision and doc map
 ├── docs/                     This folder
-├── examples/                 Bundled structures (7JVB.cif, fold_r8s15_mp3_model_0.cif, 8DCK.cif)
+├── examples/                 13AJ.smorg (the bundled example session, embedded in both builds) and its source 13AJ.cif.gz
 ├── viewer.html, js/          Legacy JS viewer (frozen; superseded by export/template.html)
 └── crates/
     ├── smorgasprot-core/src/
@@ -54,18 +54,20 @@ smorgasprot/
         ├── workspace.rs          Workspace: the open ViewerDatasets and which is active (handles WorkspaceAction; runs InterfaceAction builds as jobs and installs their results)
         ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot — frozen JSON contract)
         ├── render_policy.rs      Display defaults for a freshly loaded dataset (tessellation preset, face culling), as a pure function of atom count
-        ├── loader.rs             Load pipeline (parse → partition → map → meshes), built-in examples; handles LoadAction
+        ├── loader.rs             Load pipeline (parse → partition → map → meshes) for structures and sessions, the embedded example; handles LoadAction
         ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
         ├── fetch.rs              PDB entry IDs, FetchParams, download URLs (RCSB/PDBe/PDBj via ehttp), native mirror + download-folder lookup
-        ├── persistence.rs        config.rs (preferences), session.rs (session files) — drafted, not yet wired into lib.rs
+        ├── session.rs            Session files (.smorg): capture/encode/decode, presentation settings, per-tab camera view, save (native dialog or browser download); handles SessionAction
+        ├── persistence.rs        config.rs (preferences) — drafted, not yet wired into lib.rs
+        ├── clock.rs              Local time of day from the platform (libc / Win32 / JS Date), for console stamps and the automatic theme
         ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
         ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
-        ├── console.rs            Console: timestamped message log; the status bar shows the newest entry
+        ├── console.rs            Console: message log stamped with local time (plus job duration where timed); the status bar shows the newest entry
         ├── state.rs              UiState; options, tween, view_params
         ├── style.rs              palette, lenses, sizing
         ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile and IconButton widgets
-        ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
+        ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), about, busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
         │                         (panels/parameters.rs is drafted but not yet wired into panels.rs)
         ├── viewport.rs           Input, picking, right-click menu, scene dispatch; complex_scene, cartography_scene, gizmo, grid, scale_bar, draw_list, plane_space, ball_stick_mesh, cartoon_mesh
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG), html.rs + template.html (frozen viewer), server.rs (--serve)
@@ -112,8 +114,7 @@ reset to just the newly loaded structure(s) — and a success status message rep
 long the load took. A failed load leaves the current workspace untouched and shows an
 error message instead. While a job is in flight, the status bar shows a spinner with
 the job's label instead of the usual message/dataset summary. Startup (`main.rs`) does
-not go through this path; it still loads the CLI file or bundled examples synchronously
-before the window opens.
+not go through this path; it still loads a CLI file synchronously before the window opens.
 
 ## Core data model (`structure/model.rs`, `interface/model.rs`)
 
@@ -133,11 +134,11 @@ before the window opens.
 Dependency order, low to high: `camera`, `console`, `state` → `render_policy` → `dataset` → `workspace` → `style` → `panels`, `viewport` → `app`. `loader`, `jobs`, `files`, `persistence` (drafted, unwired), `export` are I/O edges used by `app` and `main`. Lower layers never import higher ones. (`render_policy` only borrows `state::SurfaceCulling`'s enum definition, not `UiState` itself — it's a pure function of a dataset's atom count, not app/UI logic. The only caller is `dataset::ViewerDataset::new`, which uses it to initialize `draw_preset`/`draw_mesh`/`culling` — all three live on `ViewerDataset` itself, editable afterward via the Complex panel, exactly like any other per-dataset fact; `app.rs` never touches render policy or these fields at all, by design — see `panels/complex_controls.rs` for where they're read/written instead.)
 
 Per frame, `SmorgasprotApp::update`:
-1. Advances tweens and the console clock (the status-bar banner expires on its own), and writes any pending PNG capture.
+1. Advances tweens and the console clock (the status-bar banner expires on its own), and writes any pending PNG capture. A transparent PNG is captured on a later frame drawn with no viewport background (`UiState::transparent_capture`, read through `UiState::backdrop`) and a transparent clear colour, with the side panels' edge tabs hidden; colours derived from the background keep using the palette's.
 2. Applies any finished load job, replacing the workspace on success (see above).
 3. Queues dropped files as a `LoadAction::Files`.
 4. Draws panels. Panels edit `UiState` directly (including logging to `UiState::console`) and push `Action`s for app-level effects (load, export, select, config); the app routes each `Action` group to its domain's handler.
-5. Draws the viewport. Only `viewport.rs` mutates camera and selection; scenes only paint.
+5. Draws the viewport. Only `viewport.rs` mutates camera and selection; scenes only paint. In Sandwich a click picks, by priority, an atom (selecting it and its residue), a contact edge (`Selection::selected_edge`, by its endpoints' global atoms), a residue territory (`selected_residue`), or background (clearing the selection); `cartography_scene::pick` decides, and only what is drawn can be picked. Highlights are one rule: after the scene, `paint_highlights` outlines the selected atom, contact (a capsule outline) and territory thick, and whatever a click would select (the same per-frame `pick`) thin in `ViewParams::highlight_color`, and selected fills are tinted toward that colour (`palette::tint`; half as much when only hovered), which shows on light and dark colours alike; widths and tint strength are `HighlightParams`.
 6. Applies the queued actions.
 
 Cartoon ribbons, atom spheres, and interface boundary/envelope/negative meshes are CPU-projected
@@ -169,22 +170,32 @@ Defaults reproduce the reference pipeline; the HTML export at defaults is a byte
 
 ## Persistence
 
-**Not yet wired in** — `persistence.rs` and `panels/parameters.rs` are drafted for this
-but aren't declared in `lib.rs`/`panels.rs`, so none of the below exists in the running
-app today (there's no Open Recent, no Save/Open Session, and no Parameters window with
-a Recompute button). The design is kept here as the target for that follow-up milestone.
+**Sessions** (`session.rs`) are live: File → Save Session writes the active structure as a
+`.smorg` file (gzipped JSON; a native save dialog, or a download in the browser), and File →
+Open, drag-and-drop, or the welcome screen's example open one. A session holds the structure
+file's decompressed text, its `AnalysisParams`, its interface definitions (`InterfacePartition`
+rules; atom membership is re-derived on open), the active interface, the presentation settings
+tuned in the popovers (surface detail and culling, sheet, cavity and contour meshing; reapplied to
+the active interface), and the view (the shown tab and each tab's camera, plus Sandwich's label text and styling). No meshes or results
+are stored: opening one rebuilds everything with the saved parameters, so it reproduces the
+analysis on any machine. Sessions carry `format_version` and use `#[serde(default)]`, so older
+files keep loading as fields are added; a newer format is refused. Other view state (layers, styling)
+isn't saved yet. A session's `AnalysisParams` can't be edited in the app; Preferences' analysis
+defaults apply only to structures opened afterwards.
+
+**Not yet wired in** — `persistence.rs` and `panels/parameters.rs` are drafted for the rest but
+aren't declared in `lib.rs`/`panels.rs` (no Open Recent, no Parameters window with a Recompute
+button).
 
 | Tier | Contents | Storage |
 | --- | --- | --- |
 | Preferences (`AppConfig`) | Working `AnalysisParams`, last `UiState` (incl. `ViewParams`), recent files | eframe storage (RON file natively, `localStorage` on web), auto-saved |
-| Session (`Session`, `*.smorgasprot.json`) | Per structure: embedded file text, groups, `AnalysisParams` snapshot; plus `UiState` and active index | Explicit File → Save/Open Session |
+| Session (`Session`, `*.smorg`) — live | Structure text, `AnalysisParams`, interface definitions, active interface, presentation settings, tab and per-tab cameras | Explicit File → Save Session / Open |
 | HTML report | `ViewerDataset[]` JSON in the frozen viewer template | File → Export |
-
-All persisted structs use `#[serde(default)]`, so older files keep loading as fields are added. Sessions carry `format_version`; opening one recomputes each structure from its inputs, so results are reproducible across machines.
 
 ## Targets
 
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
 - **HTML export**: `--export-html [out.html]` or File → Export. `ViewerDataset`'s JSON field names are a frozen contract with `template.html`.
 - **Live server**: `--serve` hosts the HTML report and recomputes on chain reassignment (`POST /api/recompute`).
-- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the smallest example is embedded. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.
+- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the example session is embedded; Save Session downloads the file. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.

@@ -268,28 +268,30 @@ fn interface_manager(
         }
     }
 
-    // Sets the height of the scrollable list to show a maximum of this many rows before scrolling.
-    let visible_rows = 6.0;
-    let btn_w = max_text_width(ui, &["New", "Edit", "Rename", "Delete", "Delete all"], false)
-        + ui.spacing().button_padding.x * 2.0
-        + 4.0;
+    const BUTTONS: [&str; 5] = ["New", "Edit", "Rename", "Delete", "Delete all"];
+    let btn_w = max_text_width(ui, &BUTTONS, false) + ui.spacing().button_padding.x * 2.0 + 4.0;
     let spacing = ui.spacing().item_spacing;
     let row_h = row_height(ui);
-    let list_max_h = visible_rows * row_h + (visible_rows - 1.0) * spacing.y;
     let list_w = (ui.available_width() - btn_w - spacing.x).max(80.0);
+    // The list spans the button stack exactly: its frame adds the margin and stroke on each side.
+    let inner_margin = 4;
+    let stack_h = BUTTONS.len() as f32 * row_h + (BUTTONS.len() - 1) as f32 * spacing.y;
+    let frame_extra = 2.0 * (inner_margin as f32 + ui.style().visuals.widgets.noninteractive.bg_stroke.width);
+    let list_h = (stack_h - frame_extra).max(row_h);
 
     let mut active_idx = ds.active_interface.filter(|&i| i < ds.interfaces.len());
 
     ui.horizontal(|ui| {
         // The scrollable list of interfaces
-        let inner_margin = 4;
         egui::Frame::group(ui.style())
             .inner_margin(egui::Margin::same(inner_margin))
             .show(ui, |ui| {
                 ui.set_width((list_w - (inner_margin as f32) * 2.0 - 2.0).max(40.0));
                 ScrollArea::vertical()
                     .id_salt("complex_active_interface_scroll")
-                    .max_height(list_max_h)
+                    // Without the minimum, a scroll area in a horizontal row stops at 64 px.
+                    .min_scrolled_height(list_h)
+                    .max_height(list_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {

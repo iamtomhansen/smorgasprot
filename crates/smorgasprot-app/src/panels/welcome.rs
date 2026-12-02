@@ -2,7 +2,7 @@
 
 use crate::action::{Action, LoadAction};
 use crate::icons::{Icon, IconTile};
-use crate::loader::DatasetSpec;
+use crate::loader;
 use crate::state::UiState;
 use egui::{Align, Layout, RichText, Ui, Vec2};
 
@@ -11,7 +11,6 @@ const TILE_SIZE: Vec2 = Vec2::new(132.0, 104.0);
 
 /// Renders the welcome screen with quick instructions, the ways to start, and bundled examples.
 pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<Action>) {
-    let examples = DatasetSpec::builtin_examples();
     ui.centered_and_justified(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(520.0, 0.0),
@@ -40,20 +39,20 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                 ui.allocate_ui(Vec2::new(row_width, TILE_SIZE.y), |ui| {
                     ui.horizontal(|row| {
                         if row
-                            .add_enabled(!loading, IconTile::new(Icon::Open, "Open…").size(TILE_SIZE))
-                            .on_hover_text("Open a .pdb or .cif file from disk")
+                            .add_enabled(!loading, IconTile::new(Icon::Open, "Open").size(TILE_SIZE))
+                            .on_hover_text("Open a structure (.pdb, .cif) or a session (.smorg)")
                             .clicked()
                         {
                             actions.push(Action::Load(LoadAction::OpenDialog));
                         }
                         if row
-                            .add_enabled(!loading, IconTile::new(Icon::Fetch, "Fetch from PDB…").size(TILE_SIZE))
+                            .add_enabled(!loading, IconTile::new(Icon::Fetch, "Fetch from PDB").size(TILE_SIZE))
                             .on_hover_text("Download a structure from the Protein Data Bank by ID")
                             .clicked()
                         {
                             state.dialogs.fetch_pdb = Some(String::new());
                         }
-                        row.add_enabled(false, IconTile::new(Icon::Blank, "Empty…").size(TILE_SIZE))
+                        row.add_enabled(false, IconTile::new(Icon::Blank, "New (blank)").size(TILE_SIZE))
                             .on_disabled_hover_text("Start from an empty scene (coming with the scene builder)");
                     });
                 });
@@ -72,6 +71,16 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                     );
                 }
 
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(
+                        "This is an early preview version. It almost certainly has bugs and \
+                        missing features. Use with care and watch for updates."
+                    )
+                    .color(egui::Color32::DARK_RED)
+                    .weak()
+                );
+
                 if loading {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
@@ -80,28 +89,16 @@ pub fn show(ui: &mut Ui, loading: bool, state: &mut UiState, actions: &mut Vec<A
                     });
                 }
 
-                // Left-aligned list of example buttons, if any exist. For local builds, this uses
-                // the examples bundled in the crate; for web builds, this fetches from the server.
-                if !examples.is_empty() {
-                    ui.vertical(|col| {
-                        col.add_space(28.0);
-                        col.separator();
-                        col.add_space(12.0);
-                        col.label(
-                            RichText::new(
-                                "Want to see how it works? Here are some handpicked examples with pre-set interfaces for you to explore:",
-                            )
-                            .weak(),
-                        );
-                        col.add_space(10.0);
-                        for spec in examples {
-                            if col.add_enabled(!loading, egui::Button::new(&spec.title)).clicked() {
-                                actions.push(Action::Load(LoadAction::Example(spec)));
-                            }
-                            col.add_space(4.0);
-                        }
-                    });
-                }
+                ui.vertical(|col| {
+                    col.add_space(28.0);
+                    col.separator();
+                    col.add_space(12.0);
+                    col.label(RichText::new("Want to jump right in? Try this example (takes a few seconds to load).").weak());
+                    col.add_space(10.0);
+                    if col.add_enabled(!loading, egui::Button::new(loader::EXAMPLE_TITLE)).clicked() {
+                        actions.push(Action::Load(LoadAction::Files(vec![loader::example_session()])));
+                    }
+                });
             },
         );
     });

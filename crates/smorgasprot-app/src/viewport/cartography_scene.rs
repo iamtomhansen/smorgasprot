@@ -13,15 +13,16 @@ use crate::camera::CameraState;
 use crate::dataset::{InterfaceViewData, ViewerDataset};
 use crate::render::{GpuDiscDraw, GpuLineDraw, GpuMeshDraw, GpuMeshKey, GpuSurfaceRenderer};
 use crate::state::{
-    AtomDrawParams, AtomSizeMode, CartographyViewSettings, ColorLens, EdgeColorLens, EdgeWidthLens, GridParams,
+    AtomDrawParams, AtomSizeMode, CartographyViewSettings, ColorLens, EdgeColorLens, EdgeWidthLens, GridParams, HighlightParams,
     LensParams, NodeStrokeColorLens, PresentationStyle, RenderingSettings, RibbonStyle, SIDE_PAINT_ORDER, Selection,
     SphereQuality, TerritoryColorLens, UiState,
 };
-use crate::style::{LabelPosition, Palette, lenses, palette, sizing};
+use crate::style::{LabelColorLens, LabelPosition, LabelStyle, Palette, ScalarMetric, lenses, palette, sizing};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
 use glam::Vec3;
 use smorgasprot_core::projection2d::morph_sheet_with_strain;
-use smorgasprot_core::{AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory};
+use smorgasprot_core::{AtomNode, AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory};
+use smorgasprot_core::structure::{AtomIdx, ResidueIdx};
 use smorgasprot_core::isosurface::SurfaceMesh;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -32,6 +33,8 @@ const MIN_DRAW_ALPHA: f32 = 0.02;
 const MIN_INTERACTIVE_ALPHA: f32 = 0.05;
 /// Maximum pointer distance (px) for hovering an atom.
 const PICK_RADIUS_PX: f32 = 14.0;
+/// Least pointer distance (px) that still hits a contact edge, however thin it is drawn.
+const EDGE_PICK_RADIUS_PX: f32 = 4.0;
 /// View-ray tie-break offset (Å) separating coplanar Sandwich layers above `peel_z_eps` (0.03 Å).
 const COPLANAR_LAYER_STEP_A: f32 = 0.06;
 
@@ -57,14 +60,15 @@ const INTRA_EDGE_ALPHA_SCALE: f32 = 0.45;
 const CROSS_ARC_ALPHA_SCALE: f32 = 0.86;
 
 // Atom hover ring (`paint_atoms`)
-const HOVER_RING_OFFSET_PX: f32 = 3.0;
-const HOVER_RING_WIDTH_PX: f32 = 1.5;
+const OUTLINE_GAP_PX: f32 = 3.0;
 
 // Labels (`paint_labels`)
 const TERRITORY_FONT_ZOOM_SCALE: f32 = 0.22;
 const TERRITORY_FONT_MIN_PX: f32 = 9.0;
 const TERRITORY_FONT_MAX_PX: f32 = 14.0;
 const TERRITORY_LABEL_ALPHA_SCALE: f32 = 0.90;
+/// Opacity of a label's background pill, relative to the label's.
+const LABEL_PILL_ALPHA: f32 = 0.85;
 const ATOM_FONT_ZOOM_SCALE: f32 = 0.18;
 const ATOM_FONT_MIN_PX: f32 = 8.5;
 const ATOM_FONT_MAX_PX: f32 = 12.5;
@@ -86,9 +90,79 @@ struct Ctx<'a> {
     grid: &'a GridParams,
     grid_color: Color32,
     pal: &'a Palette,
+    /// See [`crate::state::UiState::backdrop`].
+    backdrop: Color32,
+    highlight: &'a HighlightParams,
+    highlight_color: Color32,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    fn new(painter: &'a Painter, rect: Rect, ds: &'a ViewerDataset, iface: &'a InterfaceViewData, state: &'a UiState) -> Self {
+        let s = &state.cartography;
+        Self {
+            painter,
+            rect,
+            ds,
+            iface,
+            camera: &s.camera,
+            frame: PlaneFrame::from(&iface.map),
+            s,
+            lenses: &state.palette.thresholds,
+            atom_draw: &state.view_params.atom_draw,
+            grid: &state.view_params.grid,
+            grid_color: state.view_params.grid_color,
+            pal: &state.palette,
+            backdrop: state.backdrop(),
+            highlight: &state.view_params.highlight,
+            highlight_color: state.view_params.highlight_color,
+        }
+    }
+
+    /// On-screen radius (px) of `node`'s atom disc under the current size lens.
+    fn atom_radius(&self, node: &AtomNode) -> f32 {
+        sizing::atom_radius_px(
+            node,
+            self.s.atoms.radius.lens,
+            self.s.atoms.radius.fixed,
+            self.s.bfactor_mode,
+            self.camera.zoom,
+            self.atom_draw,
+            self.lenses,
+        )
+    }
+
+    /// `terr`'s contour rings in plane-local space under the current morph and sheet blend.
+    /// Contours exist only for relaxed (u, v), so they ignore the raw-UV toggle.
+    fn territory_loops(&self, terr: &ResidueTerritory) -> Vec<Vec<Vec3>> {
+        let blend = self.s.contour_sheet_blend.clamp(0.0, 0.99);
+        terr.contours
+            .iter()
+            .map(|ring| {
+                ring.uv
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &uv)| {
+                        let p_atom = Vec3::from(ring.atoms_3d[i]);
+                        let p_sheet = ring.sheet_3d.get(i).map_or(p_atom, |&p| Vec3::from(p));
+                        self.morph_local(p_atom.lerp(p_sheet, blend).to_array(), uv, terr.side)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// `c` tinted toward the highlight colour: fully when selected, half-way when only hovered.
+    fn emphasized(&self, c: Color32, selected: bool, hovered: bool) -> Color32 {
+        let share = if selected {
+            1.0
+        } else if hovered {
+            0.5
+        } else {
+            return c;
+        };
+        palette::tint(c, self.highlight_color, self.highlight.selection_tint * share)
+    }
+
     /// Morphs a point into plane-local `(u, v, n)` under the current flatten/butterfly state.
     fn morph_local(&self, world: [f32; 3], uv: [f32; 2], side: InterfaceSide) -> Vec3 {
         self.frame.morph(world, uv, side, self.s.flatten.value, self.s.book.value)
@@ -132,6 +206,97 @@ pub fn pick_atom(ds: &ViewerDataset, s: &CartographyViewSettings, nodes: &[(Pos2
         .map(|(_, idx)| idx)
 }
 
+/// What a click in Sandwich lands on.
+pub enum Pick {
+    Atom(AtomNodeIdx),
+    /// A contact edge, by its endpoints' global atoms.
+    Edge(AtomIdx, AtomIdx),
+    /// A residue territory, by its residue.
+    Territory(ResidueIdx),
+    Background,
+}
+
+impl Pick {
+    /// The atom, residue and contact this pick points at: an atom brings its residue along.
+    pub fn targets(&self, ds: &ViewerDataset) -> (Option<AtomIdx>, Option<ResidueIdx>, Option<(AtomIdx, AtomIdx)>) {
+        match *self {
+            Pick::Atom(idx) => {
+                let node = ds.node(idx);
+                let residue = node.and_then(|n| ds.territory(n.territory)).map(|t| t.global_residue);
+                (node.map(|n| n.global_atom), residue, None)
+            }
+            Pick::Edge(a, b) => (None, None, Some(Selection::edge_key(a, b))),
+            Pick::Territory(residue) => (None, Some(residue), None),
+            Pick::Background => (None, None, None),
+        }
+    }
+}
+
+/// What a click at `pointer` selects, by priority: atom, contact edge, territory, else background.
+/// Only what is drawn can be picked.
+pub fn pick(painter: &Painter, rect: Rect, ds: &ViewerDataset, state: &UiState, nodes: &[(Pos2, f32)], pointer: Pos2) -> Pick {
+    if let Some(idx) = pick_atom(ds, &state.cartography, nodes, pointer) {
+        return Pick::Atom(idx);
+    }
+    let Some(iface) = ds.active_interface() else { return Pick::Background };
+    let cx = Ctx::new(painter, rect, ds, iface, state);
+    // Unselected styling, so a highlighted (wider) edge is no easier to hit than any other.
+    let unselected = Selection::default();
+
+    let mut nearest_edge: Option<(f32, AtomNodeIdx, AtomNodeIdx)> = None;
+    for_each_edge(&cx, &unselected, |e, _, _, width_pt| {
+        let (Some(&(a, _)), Some(&(b, _))) = (nodes.get(e.a.0 as usize), nodes.get(e.b.0 as usize)) else { return };
+        let d = distance_to_segment(pointer, a, b);
+        if d <= (0.5 * width_pt).max(EDGE_PICK_RADIUS_PX) && nearest_edge.is_none_or(|(best, ..)| d < best) {
+            nearest_edge = Some((d, e.a, e.b));
+        }
+    });
+    if let Some((_, a, b)) = nearest_edge
+        && let (Some(a), Some(b)) = (ds.node(a), ds.node(b))
+    {
+        return Pick::Edge(a.global_atom, b.global_atom);
+    }
+
+    if cx.s.territories.visible {
+        let mut hit = None;
+        // Later territories paint on top, so the last hit is the visible one.
+        for_each_territory(&cx, &unselected, |terr, loops, _, fill, border, _| {
+            if fill.is_none() && border.is_none() {
+                return;
+            }
+            let screen: Vec<Vec<Pos2>> =
+                loops.iter().map(|ring| ring.iter().map(|&p| cx.camera.project(p, rect).0).collect()).collect();
+            if inside_rings(pointer, &screen) {
+                hit = Some(terr.global_residue);
+            }
+        });
+        if let Some(residue) = hit {
+            return Pick::Territory(residue);
+        }
+    }
+    Pick::Background
+}
+
+fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+    p.distance(a + ab * t)
+}
+
+/// Even-odd test against all `rings` together, so holes count as outside.
+fn inside_rings(p: Pos2, rings: &[Vec<Pos2>]) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        for (i, &a) in ring.iter().enumerate() {
+            let b = ring[(i + 1) % ring.len()];
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
 /// Paints the Cartography ("Sandwich") tab; `nodes` comes from [`project_nodes`] for this frame.
 pub fn paint(
     painter: &Painter,
@@ -153,34 +318,14 @@ pub fn paint(
         );
         return;
     };
-    let s = &state.cartography;
-    let cx = Ctx {
-        painter,
-        rect,
-        ds,
-        iface,
-        camera: &s.camera,
-        frame: PlaneFrame::from(&iface.map),
-        s,
-        lenses: &state.palette.thresholds,
-        atom_draw: &state.view_params.atom_draw,
-        grid: &state.view_params.grid,
-        grid_color: state.view_params.grid_color,
-        pal: &state.palette,
-    };
+    let cx = Ctx::new(painter, rect, ds, iface, state);
 
-    let hover_ring = if let Some(gpu) = gpu_surfaces
-        && let Some(ring) = paint_gpu_scene(&cx, &state.selection, rendering, nodes, gpu)
-    {
-        ring
-    } else {
-        paint_cpu_scene(&cx, &state.selection, nodes)
-    };
-
-    // The hover ring is a UI affordance, not molecular content — always on top, like labels.
-    if let Some((pos, radius)) = hover_ring {
-        cx.painter.circle_stroke(pos, radius + HOVER_RING_OFFSET_PX, Stroke::new(HOVER_RING_WIDTH_PX, cx.pal.chrome.hover_ring()));
+    let gpu_painted = gpu_surfaces.is_some_and(|gpu| paint_gpu_scene(&cx, &state.selection, rendering, gpu).is_some());
+    if !gpu_painted {
+        paint_cpu_scene(&cx, &state.selection, nodes);
     }
+    // Outlines are UI affordances, not molecular content, so they go on top, under the labels.
+    paint_highlights(&cx, &state.selection, nodes);
     paint_labels(&cx, nodes);
     if state.view_params.overlays.show_scale_bar {
         scale_bar::paint(cx.painter, cx.rect, cx.camera.zoom, ScaleMark::UnitArea, cx.pal.chrome.ink);
@@ -258,14 +403,12 @@ fn hash_dynamic_mesh(mesh: &SurfaceMesh, colors: &[Color32], extra: u64) -> u64 
     h.finish()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn paint_gpu_scene(
     cx: &Ctx,
     selection: &Selection,
     rendering: &RenderingSettings,
-    nodes: &[(Pos2, f32)],
     gpu: &mut GpuSurfaceRenderer,
-) -> Option<Option<(Pos2, f32)>> {
+) -> Option<()> {
     let cam_step = camera_toward_vec(cx.camera) * COPLANAR_LAYER_STEP_A;
     let to_world = cx.frame.to_local_matrix().inverse();
     let iface_idx = cx.ds.active_interface.unwrap_or(0);
@@ -495,12 +638,11 @@ fn paint_gpu_scene(
 
     // ── Atom nodes (2D Disc, 3D Billboard, or 3D Geodesic Sphere mesh) ─────────
     let atom_pres = &cx.s.atoms.presentation;
-    let mut hover_ring = None;
     let mut atom_meshes: [Option<(SurfaceMesh, Vec<Color32>, f32, u64)>; 2] = [None, None];
     if let Some(preset) = atom_pres.quality.geodesic_preset() {
         let mut by_side: [Vec<([f32; 3], f32, Color32)>; 2] = [Vec::new(), Vec::new()];
         let mut alphas: [f32; 2] = [0.0, 0.0];
-        for_each_atom(cx, selection, |idx, radius_pt, fill, _outline, hovered| {
+        for_each_atom(cx, selection, |idx, radius_pt, fill, _outline| {
             let side = cx.iface.map.nodes[idx].side;
             let slot = if side == InterfaceSide::SideA { 0 } else { 1 };
             let layer_step = if side == InterfaceSide::SideA { 10.0 } else { 9.0 };
@@ -509,9 +651,6 @@ fn paint_gpu_scene(
                 let world_pos = to_world.transform_point3(local_nodes[idx] + cam_step * layer_step);
                 let radius_a = (radius_pt * inv_zoom).max(0.05);
                 by_side[slot].push((world_pos.to_array(), radius_a, fill_color));
-            }
-            if hovered {
-                hover_ring = Some((nodes[idx].0, radius_pt));
             }
         });
         for slot in 0..2 {
@@ -524,7 +663,7 @@ fn paint_gpu_scene(
     } else {
         let shaded_3d = atom_pres.quality == SphereQuality::Billboard3D;
         let alpha_mul = atom_pres.alphas.fill;
-        for_each_atom(cx, selection, |idx, radius_pt, fill, outline, hovered| {
+        for_each_atom(cx, selection, |idx, radius_pt, fill, outline| {
             if (fill.is_some() || outline.is_some()) && alpha_mul > MIN_DRAW_ALPHA {
                 let side = cx.iface.map.nodes[idx].side;
                 let layer_step = if side == InterfaceSide::SideA { 10.0 } else { 9.0 };
@@ -540,9 +679,6 @@ fn paint_gpu_scene(
                     outline_alpha: outline_alpha * alpha_mul,
                     shaded_3d,
                 });
-            }
-            if hovered {
-                hover_ring = Some((nodes[idx].0, radius_pt));
             }
         });
     }
@@ -642,7 +778,7 @@ fn paint_gpu_scene(
     let texture_id = gpu.render(
         cx.rect,
         cx.painter.pixels_per_point(),
-        cx.pal.chrome.viewport_bg,
+        cx.backdrop,
         cx.camera,
         cx.frame.to_local_matrix(),
         instance_id,
@@ -656,10 +792,10 @@ fn paint_gpu_scene(
     )?;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     cx.painter.image(texture_id, cx.rect, uv, Color32::WHITE);
-    Some(hover_ring)
+    Some(())
 }
 
-fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) -> Option<(Pos2, f32)> {
+fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) {
     grid::paint(cx.painter, cx.rect, cx.camera, cx.grid, cx.grid_color);
     if let Some(([a, b], color, width)) = hinge_segment(cx) {
         let (pa, _) = cx.camera.project(a, cx.rect);
@@ -761,20 +897,15 @@ fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) -> Op
         });
     }
     let atom_alpha_mul = cx.s.atoms.presentation.alphas.fill;
-    let mut hover_ring = None;
-    for_each_atom(cx, selection, |idx, radius, fill, outline, hovered| {
+    for_each_atom(cx, selection, |idx, radius, fill, outline| {
         let (pos, depth) = nodes[idx];
         let fill_color = fill.map_or(Color32::TRANSPARENT, |(c, a)| palette::with_alpha(c, a * atom_alpha_mul));
         let stroke = outline.map_or(Stroke::NONE, |(c, a, w)| Stroke::new(w, palette::with_alpha(c, a * atom_alpha_mul)));
         if atom_alpha_mul > MIN_DRAW_ALPHA && (fill_color != Color32::TRANSPARENT || stroke != Stroke::NONE) {
             list.disc(pos, radius, depth, fill_color, stroke);
         }
-        if hovered {
-            hover_ring = Some((pos, radius));
-        }
     });
     list.paint(cx.painter);
-    hover_ring
 }
 
 /// Hinge line for the open-book butterfly, shown once the map is mostly flat and opened.
@@ -835,22 +966,7 @@ fn for_each_territory(
             continue;
         }
         for terr in cx.iface.map.territories.iter().filter(|t| t.side == side && !t.contours.is_empty()) {
-            // Contours exist only for relaxed (u, v), so they ignore the raw-UV toggle.
-            let border_loops: Vec<Vec<Vec3>> = terr
-                .contours
-                .iter()
-                .map(|ring| {
-                    ring.uv
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &uv)| {
-                            let p_atom = Vec3::from(ring.atoms_3d[i]);
-                            let p_sheet = ring.sheet_3d.get(i).map_or(p_atom, |&p| Vec3::from(p));
-                            cx.morph_local(p_atom.lerp(p_sheet, blend).to_array(), uv, side)
-                        })
-                        .collect()
-                })
-                .collect();
+            let border_loops = cx.territory_loops(terr);
 
             let mesh_pts: Vec<Vec3> = if !terr.contour_mesh_uv.is_empty()
                 && terr.contour_mesh_3d_atoms.len() == terr.contour_mesh_uv.len()
@@ -869,6 +985,7 @@ fn for_each_territory(
             };
 
             let selected = selection.selected_residue == Some(terr.global_residue);
+            let hovered = selection.hovered_residue == Some(terr.global_residue);
             let base_color = lenses::territory_fill_color(
                 terr,
                 &cx.iface.map.nodes,
@@ -879,9 +996,7 @@ fn for_each_territory(
                 cx.lenses,
                 cx.pal,
             );
-            // Selection is a derived highlight tint of the base color (`palette::highlight`), not
-            // a second hardcoded alpha tier.
-            let base_color = if selected { palette::highlight(base_color) } else { base_color };
+            let base_color = cx.emphasized(base_color, selected, hovered);
             let width = sizing::territory_stroke_width_px(
                 terr,
                 &cx.iface.map.nodes,
@@ -894,7 +1009,7 @@ fn for_each_territory(
             let fill = (color_lens != TerritoryColorLens::Off).then_some((base_color, alpha));
             let border_base = if color_lens == TerritoryColorLens::Off {
                 let side_color = cx.pal.sides.side(terr.side);
-                if selected { palette::highlight(side_color) } else { side_color }
+                cx.emphasized(side_color, selected, hovered)
             } else {
                 base_color
             };
@@ -918,7 +1033,6 @@ fn for_each_edge(cx: &Ctx, selection: &Selection, mut emit: impl FnMut(&Interfac
         return;
     }
     let cross_alpha = cx.s.side_a_alpha.value.min(cx.s.side_b_alpha.value);
-    let active_atom = selection.hovered_atom.or(selection.selected_atom);
 
     for e in &cx.iface.map.edges {
         if e.is_cross_interface {
@@ -979,14 +1093,20 @@ fn for_each_edge(cx: &Ctx, selection: &Selection, mut emit: impl FnMut(&Interfac
         if width <= 0.0 {
             continue;
         }
-        let is_connected = active_atom.is_some_and(|ga| {
-            cx.iface.map.nodes.get(e.a.0 as usize).is_some_and(|n| n.global_atom == ga)
-                || cx.iface.map.nodes.get(e.b.0 as usize).is_some_and(|n| n.global_atom == ga)
+        let ends = cx.iface.map.nodes.get(e.a.0 as usize).zip(cx.iface.map.nodes.get(e.b.0 as usize));
+        // An edge is emphasized when it, or an atom it touches, is selected or hovered.
+        let (selected, hovered) = ends.map_or((false, false), |(na, nb)| {
+            let touches = |atom: Option<AtomIdx>| atom.is_some_and(|g| na.global_atom == g || nb.global_atom == g);
+            (
+                selection.is_edge_selected(na.global_atom, nb.global_atom) || touches(selection.selected_atom),
+                selection.is_edge_hovered(na.global_atom, nb.global_atom) || touches(selection.hovered_atom),
+            )
         });
+        let is_connected = selected || hovered;
         let (width_scale, alpha_scale) =
             if e.is_cross_interface { (1.0, CROSS_ARC_ALPHA_SCALE) } else { (INTRA_EDGE_WIDTH_SCALE, INTRA_EDGE_ALPHA_SCALE) };
         let (eff_alpha, eff_width) = if is_connected {
-            color = palette::highlight(color);
+            color = cx.emphasized(color, selected, hovered);
             (alpha.max(0.95), width * width_scale * cx.s.edges.width_scale * 1.6)
         } else {
             (alpha * alpha_scale, width * width_scale * cx.s.edges.width_scale)
@@ -999,7 +1119,7 @@ fn for_each_edge(cx: &Ctx, selection: &Selection, mut emit: impl FnMut(&Interfac
 fn for_each_atom(
     cx: &Ctx,
     selection: &Selection,
-    mut emit: impl FnMut(usize, f32, Option<(Color32, f32)>, Option<(Color32, f32, f32)>, bool),
+    mut emit: impl FnMut(usize, f32, Option<(Color32, f32)>, Option<(Color32, f32, f32)>),
 ) {
     if !cx.s.atoms.visible {
         return;
@@ -1015,32 +1135,25 @@ fn for_each_atom(
         if alpha <= MIN_DRAW_ALPHA {
             continue;
         }
-        let radius = sizing::atom_radius_px(
-            node,
-            size_mode,
-            cx.s.atoms.radius.fixed,
-            cx.s.bfactor_mode,
-            cx.camera.zoom,
-            cx.atom_draw,
-            cx.lenses,
-        );
+        let radius = cx.atom_radius(node);
         if size_mode == AtomSizeMode::Off || radius <= 0.0 {
             continue;
         }
         let hovered = selection.hovered_atom == Some(node.global_atom);
+        let selected =
+            selection.selected_atom == Some(node.global_atom) || selection.is_edge_endpoint(node.global_atom);
+        let pointed_at = hovered || selection.is_hovered_edge_endpoint(node.global_atom);
         let fill = (fill_lens != ColorLens::Off).then(|| {
-            (
-                lenses::atom_fill_color(
-                    node,
-                    meta,
-                    fill_lens,
-                    cx.s.atoms.fill.fixed,
-                    cx.s.bfactor_mode,
-                    cx.lenses,
-                    cx.pal,
-                ),
-                alpha,
-            )
+            let color = lenses::atom_fill_color(
+                node,
+                meta,
+                fill_lens,
+                cx.s.atoms.fill.fixed,
+                cx.s.bfactor_mode,
+                cx.lenses,
+                cx.pal,
+            );
+            (cx.emphasized(color, selected, pointed_at), alpha)
         });
         let stroke_width = sizing::atom_stroke_width_px(
             node,
@@ -1066,14 +1179,115 @@ fn for_each_atom(
                 stroke_width,
             )
         });
-        emit(idx, radius, fill, outline, hovered);
+        emit(idx, radius, fill, outline);
     }
+}
+
+/// Outlines in the highlight colour around the selected atom, contact edge (with its atoms) and
+/// territory, thick; the same around whatever is under the pointer, thin. Only drawn items are
+/// outlined.
+fn paint_highlights(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) {
+    let hover = Stroke::new(cx.highlight.hover_width_px, cx.highlight_color);
+    let select = Stroke::new(cx.highlight.selection_width_px, cx.highlight_color);
+
+    let territory = |residue: Option<ResidueIdx>, stroke: Stroke| {
+        let Some(residue) = residue.filter(|_| cx.s.territories.visible) else { return };
+        let Some(terr) = cx.iface.map.territories.iter().find(|t| t.global_residue == residue) else { return };
+        if cx.s.side_alpha(terr.side) > MIN_DRAW_ALPHA {
+            for ring in cx.territory_loops(terr) {
+                let points = ring.into_iter().map(|p| cx.camera.project(p, cx.rect).0).collect();
+                cx.painter.add(egui::Shape::closed_line(points, stroke));
+            }
+        }
+    };
+    territory(selection.selected_residue, select);
+    territory(selection.hovered_residue, hover);
+
+    if selection.selected_edge.is_some() || selection.hovered_edge.is_some() {
+        for_each_edge(cx, selection, |e, _, _, width_pt| {
+            let (Some(na), Some(nb)) = (cx.ds.node(e.a), cx.ds.node(e.b)) else { return };
+            let (ga, gb) = (na.global_atom, nb.global_atom);
+            let stroke = if selection.is_edge_selected(ga, gb) {
+                select
+            } else if selection.is_edge_hovered(ga, gb) {
+                hover
+            } else {
+                return;
+            };
+            let (a, b) = (nodes[e.a.0 as usize].0, nodes[e.b.0 as usize].0);
+            cx.painter.add(egui::Shape::closed_line(stadium(a, b, 0.5 * width_pt + OUTLINE_GAP_PX), stroke));
+        });
+    }
+
+    let ring = |atom: AtomIdx, stroke: Stroke| {
+        if !cx.s.atoms.visible {
+            return;
+        }
+        let Some(node) = cx.ds.node_by_global_atom(atom) else { return };
+        let radius = cx.atom_radius(node);
+        if cx.s.side_alpha(node.side) > MIN_DRAW_ALPHA && radius > 0.0 {
+            cx.painter.circle_stroke(nodes[node.idx.0 as usize].0, radius + OUTLINE_GAP_PX, stroke);
+        }
+    };
+    let ends = |edge: Option<(AtomIdx, AtomIdx)>| edge.into_iter().flat_map(|(a, b)| [a, b]);
+    for atom in selection.selected_atom.into_iter().chain(ends(selection.selected_edge)) {
+        ring(atom, select);
+    }
+    for atom in selection.hovered_atom.into_iter().chain(ends(selection.hovered_edge)) {
+        ring(atom, hover);
+    }
+}
+
+/// The outline of a capsule of half-width `r` around segment `a`–`b`, as a closed polyline.
+fn stadium(a: Pos2, b: Pos2, r: f32) -> Vec<Pos2> {
+    const ARC_STEPS: usize = 10;
+    let dir = (b - a).normalized();
+    let dir = if dir.is_finite() && dir != egui::Vec2::ZERO { dir } else { egui::Vec2::X };
+    let base = dir.angle();
+    let arc = |center: Pos2, start: f32| {
+        (0..=ARC_STEPS).map(move |i| {
+            let t = start + std::f32::consts::PI * i as f32 / ARC_STEPS as f32;
+            center + r * egui::Vec2::angled(t)
+        })
+    };
+    // The end cap sweeps the far side of `b`, then the start cap the far side of `a`.
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    arc(b, base - half_pi).chain(arc(a, base + half_pi)).collect()
+}
+
+/// A label's colour for the lens-independent cases: theme ink, fixed, or a metric's colormap at
+/// `metric`'s normalized value.
+fn label_color(cx: &Ctx, style: &LabelStyle, metric: Option<(ScalarMetric, f32)>) -> Color32 {
+    match (style.color.lens, metric) {
+        (_, Some((m, t))) => lenses::sample_metric_color(m, t, cx.pal),
+        (LabelColorLens::Fixed, None) => style.color.fixed,
+        _ => cx.pal.chrome.ink,
+    }
+}
+
+/// Multiplier on a label's base font size: the `× scale`, times a data-driven factor in
+/// `[0.75, 1.5]` when sized by a metric (normalized value `t`).
+fn label_size_factor(style: &LabelStyle, t: Option<f32>) -> f32 {
+    style.size_scale * t.map_or(1.0, |t| 0.75 + 0.75 * t)
+}
+
+/// Paints `text` anchored at `pos`, optionally over a rounded pill in the viewport colour.
+#[allow(clippy::too_many_arguments)]
+fn paint_label(cx: &Ctx, pos: Pos2, align: Align2, text: String, px: f32, color: Color32, pill: bool, alpha: f32) {
+    let galley = cx.painter.layout_no_wrap(text, FontId::proportional(px), palette::with_alpha(color, alpha));
+    let rect = align.anchor_size(pos, galley.size());
+    if pill {
+        let pad = vec2(0.4 * px, 0.1 * px);
+        let bg = palette::with_alpha(cx.pal.chrome.viewport_bg, alpha * LABEL_PILL_ALPHA);
+        cx.painter.rect_filled(rect.expand2(pad), 0.5 * rect.height() + pad.y, bg);
+    }
+    cx.painter.galley(rect.min, galley, Color32::PLACEHOLDER);
 }
 
 /// Topmost z-layer: territory and atom text labels painted above all polygons, edges, and atom discs.
 fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
     if cx.s.territories.labels.enabled {
-        let terr_font = FontId::proportional((cx.camera.zoom * TERRITORY_FONT_ZOOM_SCALE).clamp(TERRITORY_FONT_MIN_PX, TERRITORY_FONT_MAX_PX));
+        let terr_px = (cx.camera.zoom * TERRITORY_FONT_ZOOM_SCALE).clamp(TERRITORY_FONT_MIN_PX, TERRITORY_FONT_MAX_PX);
         let blend = cx.s.contour_sheet_blend.clamp(0.0, 0.99);
         for side in SIDE_PAINT_ORDER {
             let alpha = cx.s.side_alpha(side);
@@ -1108,16 +1322,36 @@ fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
                             (Pos2::new(center_pos.x, min_y - ATOM_LABEL_OFFSET_PX), Align2::CENTER_BOTTOM)
                         }
                     };
-                    let ink = palette::with_alpha(cx.pal.chrome.ink, alpha * TERRITORY_LABEL_ALPHA_SCALE);
-                    cx.painter.text(label_pos, align, label_text, terr_font.clone(), ink);
+                    let style = &cx.s.territories.labels.style;
+                    let nodes = &cx.iface.map.nodes;
+                    let norm = |m: ScalarMetric| m.territory_norm(terr, nodes, cx.s.bfactor_mode, cx.lenses);
+                    let color = match style.color.lens {
+                        LabelColorLens::MatchFill if cx.s.territories.fill.lens != TerritoryColorLens::Off => {
+                            lenses::territory_fill_color(
+                                terr,
+                                nodes,
+                                &cx.iface.atom_meta,
+                                cx.s.territories.fill.lens,
+                                cx.s.territories.fill.fixed,
+                                cx.s.bfactor_mode,
+                                cx.lenses,
+                                cx.pal,
+                            )
+                        }
+                        LabelColorLens::MatchFill => cx.pal.sides.side(terr.side),
+                        lens => label_color(cx, style, lens.scalar_metric().map(|m| (m, norm(m)))),
+                    };
+                    let px = terr_px * label_size_factor(style, style.size.scalar_metric().map(norm));
+                    let alpha = alpha * TERRITORY_LABEL_ALPHA_SCALE;
+                    paint_label(cx, label_pos, align, label_text, px, color, style.pill, alpha);
                 }
             }
         }
     }
 
     if cx.s.atoms.labels.enabled {
-        let size_mode = cx.s.atoms.radius.lens;
-        let atom_font = FontId::proportional((cx.camera.zoom * ATOM_FONT_ZOOM_SCALE).clamp(ATOM_FONT_MIN_PX, ATOM_FONT_MAX_PX));
+        let atom_px = (cx.camera.zoom * ATOM_FONT_ZOOM_SCALE).clamp(ATOM_FONT_MIN_PX, ATOM_FONT_MAX_PX);
+        let style = &cx.s.atoms.labels.style;
         for ((node, meta), &(pos, _)) in cx.iface.map.nodes.iter().zip(&cx.iface.atom_meta).zip(nodes) {
             let alpha = cx.s.side_alpha(node.side);
             if alpha <= MIN_DRAW_ALPHA {
@@ -1127,21 +1361,67 @@ fn paint_labels(cx: &Ctx, nodes: &[(Pos2, f32)]) {
                 let (label_pos, align) = match cx.s.atoms.labels.position {
                     LabelPosition::Center => (pos, Align2::CENTER_CENTER),
                     LabelPosition::Top => {
-                        let radius = sizing::atom_radius_px(
-                            node,
-                            size_mode,
-                            cx.s.atoms.radius.fixed,
-                            cx.s.bfactor_mode,
-                            cx.camera.zoom,
-                            cx.atom_draw,
-                            cx.lenses,
-                        );
+                        let radius = cx.atom_radius(node);
                         (pos + vec2(0.0, -(radius + ATOM_LABEL_OFFSET_PX)), Align2::CENTER_BOTTOM)
                     }
                 };
-                let ink = palette::with_alpha(cx.pal.chrome.ink, alpha * ATOM_LABEL_ALPHA_SCALE);
-                cx.painter.text(label_pos, align, label_text, atom_font.clone(), ink);
+                let norm = |m: ScalarMetric| m.atom_norm(node, cx.s.bfactor_mode, cx.lenses);
+                let color = match style.color.lens {
+                    LabelColorLens::MatchFill if cx.s.atoms.fill.lens != ColorLens::Off => lenses::atom_fill_color(
+                        node,
+                        meta,
+                        cx.s.atoms.fill.lens,
+                        cx.s.atoms.fill.fixed,
+                        cx.s.bfactor_mode,
+                        cx.lenses,
+                        cx.pal,
+                    ),
+                    LabelColorLens::MatchFill => cx.pal.sides.side(node.side),
+                    lens => label_color(cx, style, lens.scalar_metric().map(|m| (m, norm(m)))),
+                };
+                let px = atom_px * label_size_factor(style, style.size.scalar_metric().map(norm));
+                paint_label(cx, label_pos, align, label_text, px, color, style.pill, alpha * ATOM_LABEL_ALPHA_SCALE);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_distance_clamps_to_the_segment() {
+        let (a, b) = (Pos2::new(0.0, 0.0), Pos2::new(10.0, 0.0));
+        assert_eq!(distance_to_segment(Pos2::new(5.0, 3.0), a, b), 3.0);
+        assert_eq!(distance_to_segment(Pos2::new(14.0, 3.0), a, b), 5.0);
+        assert_eq!(distance_to_segment(Pos2::new(1.0, 1.0), a, a), 2f32.sqrt());
+    }
+
+    #[test]
+    fn holes_are_outside_a_territory() {
+        let square = |lo: f32, hi: f32| vec![Pos2::new(lo, lo), Pos2::new(hi, lo), Pos2::new(hi, hi), Pos2::new(lo, hi)];
+        let rings = [square(0.0, 10.0), square(4.0, 6.0)];
+        assert!(inside_rings(Pos2::new(2.0, 2.0), &rings));
+        assert!(!inside_rings(Pos2::new(5.0, 5.0), &rings), "inside the hole");
+        assert!(!inside_rings(Pos2::new(12.0, 5.0), &rings));
+    }
+
+    #[test]
+    fn edge_outlines_keep_their_distance_from_the_edge() {
+        let (a, b) = (Pos2::new(3.0, -2.0), Pos2::new(20.0, 9.0));
+        let outline = stadium(a, b, 4.0);
+        assert!(outline.len() > 8);
+        for p in outline {
+            assert!((distance_to_segment(p, a, b) - 4.0).abs() < 1e-3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn an_edge_is_selected_from_either_end() {
+        let (a, b) = (AtomIdx(7), AtomIdx(3));
+        let selection = Selection { selected_edge: Some(Selection::edge_key(a, b)), ..Selection::default() };
+        assert!(selection.is_edge_selected(b, a) && selection.is_edge_selected(a, b));
+        assert!(selection.is_edge_endpoint(a) && !selection.is_edge_endpoint(AtomIdx(1)));
     }
 }

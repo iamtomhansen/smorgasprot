@@ -11,6 +11,7 @@ use crate::jobs::{JobOutput, JobQueue, JobResult};
 use crate::loader;
 use crate::panels;
 use crate::render::GpuSurfaceRenderer;
+use crate::session;
 use crate::state::{RenderingSettings, UiState};
 use crate::viewport;
 use crate::workspace::Workspace;
@@ -20,7 +21,7 @@ use egui::{CentralPanel, Context, SidePanel, TopBottomPanel};
 /// Default width of the left controls panel (px).
 const LEFT_PANEL_WIDTH: f32 = 320.0;
 /// Default width of the right inspector panel (px).
-const RIGHT_PANEL_WIDTH: f32 = 310.0;
+const RIGHT_PANEL_WIDTH: f32 = 31.0;
 /// Resize limits for both side panels (px), per `docs/visual_grammar.md`.
 const SIDE_PANEL_RANGE: std::ops::RangeInclusive<f32> = 220.0..=560.0;
 /// Longest frame step fed to animations (s), so a stalled frame doesn't teleport tweens.
@@ -51,6 +52,7 @@ impl SmorgasprotApp {
         let startup_rendering = config.rendering.clone();
         let mut state = UiState::default();
         state.view_params = config.view.clone();
+        state.dark_mode = config.view.theme.mode.resolve();
         if let Some(warning) = warning {
             state.console.warning(warning);
         }
@@ -77,15 +79,18 @@ impl SmorgasprotApp {
             Action::Export(a) => self.exporter.apply(a, ctx, &self.workspace, &mut self.state.console),
             Action::Config(a) => config::apply(a, &mut self.config, &mut self.config_watcher, &mut self.state),
             Action::Jobs(a) => self.jobs.apply(a, &mut self.state.console),
+            Action::Session(a) => session::apply(a, &self.workspace, &mut self.state),
         }
     }
 
     /// Applies a finished background job.
     fn apply_job(&mut self, result: JobResult, ctx: &Context) {
         match result {
-            Ok(JobOutput::Opened { datasets, elapsed }) => self.workspace.open(datasets, elapsed, &mut self.state),
-            Ok(JobOutput::InterfaceBuilt { dataset, target, interface }) => {
-                self.workspace.finish_interface(dataset, target, *interface, &mut self.state);
+            Ok(JobOutput::Opened { datasets, elapsed, view }) => {
+                self.workspace.open(datasets, elapsed, view, &mut self.state);
+            }
+            Ok(JobOutput::InterfaceBuilt { dataset, target, interface, elapsed }) => {
+                self.workspace.finish_interface(dataset, target, *interface, elapsed, &mut self.state);
             }
             Ok(JobOutput::Received { file, warning }) => {
                 if let Some(warning) = warning {
@@ -101,10 +106,16 @@ impl SmorgasprotApp {
 }
 
 impl eframe::App for SmorgasprotApp {
+    /// Transparent while capturing a transparent PNG, so nothing shows through behind the scene.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.state.transparent_capture { [0.0; 4] } else { visuals.panel_fill.to_normalized_gamma_f32() }
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(MAX_DT_S)));
         self.state.console.tick(now);
         self.exporter.poll(ctx, &mut self.state.console);
+        self.state.transparent_capture = self.exporter.begin_frame(ctx);
         if self.state.step_animations(dt) {
             ctx.request_repaint();
         }
@@ -176,12 +187,20 @@ impl eframe::App for SmorgasprotApp {
             let viewport_rect = ctx.available_rect();
             let backend = self.config.rendering.backend;
             let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
-            CentralPanel::default().show(ctx, |ui| {
+            let central = if self.state.transparent_capture {
+                CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::TRANSPARENT))
+            } else {
+                CentralPanel::default()
+            };
+            central.show(ctx, |ui| {
                 self.exporter.viewport_rect = Some(ui.max_rect());
                 viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
-                let panels = &mut self.state.panels;
-                panels::side_dock::tab(ui, viewport_rect, Side::Left, "controls", &mut panels.left_controls);
-                panels::side_dock::tab(ui, viewport_rect, Side::Right, "inspector", &mut panels.right_inspector);
+                // The edge tabs sit over the viewport, so a transparent capture would include them.
+                if !self.state.transparent_capture {
+                    let panels = &mut self.state.panels;
+                    panels::side_dock::tab(ui, viewport_rect, Side::Left, "controls", &mut panels.left_controls);
+                    panels::side_dock::tab(ui, viewport_rect, Side::Right, "inspector", &mut panels.right_inspector);
+                }
             });
         } else {
             let loading = self.jobs.is_busy();
@@ -211,6 +230,7 @@ impl eframe::App for SmorgasprotApp {
             panels::console::show(ctx, &mut self.state);
         }
         panels::fetch_dialog::show(ctx, &mut self.state, &mut actions);
+        panels::about::show(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         if let Some(label) = self.jobs.blocking_label() {
             panels::busy_overlay::show(ctx, label);

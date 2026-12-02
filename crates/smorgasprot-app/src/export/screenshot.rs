@@ -23,7 +23,8 @@ pub fn write_viewport_png(
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().map_err(|e| format!("PNG header error: {e}"))?;
-    let bytes: &[u8] = bytemuck::cast_slice(&src.pixels);
-    writer.write_image_data(bytes).map_err(|e| format!("PNG write error: {e}"))?;
+    // egui's pixels are premultiplied; PNG stores straight alpha (identical for opaque pixels).
+    let bytes: Vec<u8> = src.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+    writer.write_image_data(&bytes).map_err(|e| format!("PNG write error: {e}"))?;
     Ok(())
 }
