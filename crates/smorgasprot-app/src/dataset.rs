@@ -295,28 +295,28 @@ impl ViewerDataset {
         id: impl Into<String>,
         title: impl Into<String>,
         source: InputFile,
-        complex: &Structure,
+        structure: &Structure,
         partitions: Vec<InterfacePartition>,
         analysis_params: &AnalysisParams,
     ) -> Result<Self, String> {
-        let defaults = display_defaults_for(complex.atoms.len());
+        let defaults = display_defaults_for(structure.atoms.len());
         let initial_preset = defaults.draw_preset;
         let initial_draw_surface = SurfaceParams::display();
-        let explode_offsets = compute_chain_explode_offsets(complex);
-        let chains: Vec<ChainVisualData> = complex
+        let explode_offsets = compute_chain_explode_offsets(structure);
+        let chains: Vec<ChainVisualData> = structure
             .chains
             .iter()
             .enumerate()
             .map(|(c_idx, chain)| {
-                let (ca_positions, ca_atoms) = ca_trace(complex, chain.residue_range);
+                let (ca_positions, ca_atoms) = ca_trace(structure, chain.residue_range);
                 ChainVisualData {
                     chain_id: chain.chain_id.clone(),
                     residue_count: (chain.residue_range.1 - chain.residue_range.0) as usize,
-                    atom_count: (chain.atom_range.1 - chain.atom_range.0) as usize,
+                    atom_count: (chain.atom_range(structure).1 - chain.atom_range(structure).0) as usize,
                     ca_positions,
                     ca_atoms,
                     draw_surface_mesh: build_chain_surface_mesh_with_preset(
-                        complex,
+                        structure,
                         ChainIdx(c_idx as u32),
                         initial_preset,
                         &initial_draw_surface,
@@ -329,7 +329,7 @@ impl ViewerDataset {
         let draw_chain_meshes: Vec<SurfaceMesh> = chains.iter().map(|c| c.draw_surface_mesh.clone()).collect();
         let mut interfaces = Vec::with_capacity(partitions.len());
         for part in partitions {
-            interfaces.push(InterfaceViewData::compute(complex, part, &draw_chain_meshes, analysis_params)?);
+            interfaces.push(InterfaceViewData::compute(structure, part, &draw_chain_meshes, analysis_params)?);
         }
         let active_interface = if interfaces.is_empty() { None } else { Some(0) };
 
@@ -340,8 +340,8 @@ impl ViewerDataset {
             chains,
             interfaces,
             active_interface,
-            default_origin: complex_centroid(complex),
-            complex: Some(Arc::new(complex.clone())),
+            default_origin: complex_centroid(structure),
+            complex: Some(Arc::new(structure.clone())),
             analysis_params: analysis_params.clone(),
             draw_preset: initial_preset,
             draw_mesh: initial_draw_surface.clone(),
