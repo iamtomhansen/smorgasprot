@@ -24,7 +24,7 @@
 //!    Bogan, A. A., & Thorn, K. S. (1998). Anatomy of hot spots in protein interfaces.
 //!    *Journal of Molecular Biology*, 280(1), 1–9.
 
-use crate::amino_acids::{ChemistryClass, ElementExt, print_three_letter_code};
+use crate::chemistry::amino_acids::{AminoAcid, ChemistryClass, ElementExt, print_three_letter_code};
 use crate::interface::definition::{InterfacePartition, InterfaceSide};
 use crate::interface::model::{
     AtomInteraction, AtomNode, AtomNodeIdx, EdgeKind, InterfaceEdge, ResidueTerritory, TerritoryIdx,
@@ -193,7 +193,7 @@ pub fn intrinsic_aliphatic_weight(atom: &AtomRecord, res: &ResidueRecord) -> f32
             ChemistryClass::Aliphatic => 1.0,
             ChemistryClass::Aromatic => {
                 // Exclude Tyr phenolic CZ adjacent to OH
-                if aa == crate::amino_acids::AminoAcid::Tyr && aname == "CZ" {
+                if aa == AminoAcid::Tyr && aname == "CZ" {
                     0.3
                 } else {
                     0.85
@@ -204,11 +204,11 @@ pub fn intrinsic_aliphatic_weight(atom: &AtomRecord, res: &ResidueRecord) -> f32
                 // Terminal functional carbons directly bonded to O/N carry partial charge
                 if matches!(
                     (aa, aname),
-                    (crate::amino_acids::AminoAcid::Asp, "CG")
-                        | (crate::amino_acids::AminoAcid::Asn, "CG")
-                        | (crate::amino_acids::AminoAcid::Glu, "CD")
-                        | (crate::amino_acids::AminoAcid::Gln, "CD")
-                        | (crate::amino_acids::AminoAcid::Arg, "CZ")
+                    (AminoAcid::Asp, "CG")
+                        | (AminoAcid::Asn, "CG")
+                        | (AminoAcid::Glu, "CD")
+                        | (AminoAcid::Gln, "CD")
+                        | (AminoAcid::Arg, "CZ")
                 ) {
                     0.0
                 } else {

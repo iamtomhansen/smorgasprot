@@ -26,7 +26,7 @@
 //! - Consider migrating vdW/clash parameters from `ContactParams` into a dedicated
 //!   `VdwParams` if contact/clash detection is decoupled from `physics::evaluate_contact`.
 
-use crate::amino_acids::ElementExt;
+use crate::chemistry::amino_acids::ElementExt;
 use crate::structure::AtomRecord;
 use crate::physics::ContactParams;
 

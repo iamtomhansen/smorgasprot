@@ -19,7 +19,7 @@ use std::path::Path;
 
 use glam::Vec3;
 
-use crate::amino_acids::{ElementExt, ResidueKind};
+use crate::chemistry::amino_acids::{ElementExt, ResidueKind};
 use crate::contacts::covalent::{BondParams, compute_bonds_geometric};
 use crate::structure::dssp::{DsspParams, assign_secondary_structure};
 use crate::structure::torsions::assign_backbone_torsions;

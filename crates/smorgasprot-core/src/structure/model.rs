@@ -13,7 +13,7 @@
 //! ## TODO
 //! - Add support for alternate loop and sheet types from DSSP (PPII, beta-hairpin, etc.)
 
-use crate::amino_acids::ResidueKind;
+use crate::chemistry::amino_acids::ResidueKind;
 use glam::Vec3;
 pub use pdbtbx::Element;
 use serde::{Deserialize, Serialize};

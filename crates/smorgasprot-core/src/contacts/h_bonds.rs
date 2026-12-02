@@ -21,7 +21,7 @@
 
 use glam::Vec3;
 
-use crate::amino_acids::ElementExt;
+use crate::chemistry::amino_acids::ElementExt;
 use crate::structure::AtomRecord;
 use crate::physics::ContactParams;
 

@@ -16,7 +16,7 @@
 
 use super::amino_acid_bonds::residue_bonds;
 use super::ss_bonds::{SsBondParams, detect_ss_bonds};
-use crate::amino_acids::ElementExt;
+use crate::chemistry::amino_acids::ElementExt;
 use crate::structure::{AtomRecord, Bond, BondKind, BondOrder, Structure, Element};
 use crate::physics::is_adjacent_backbone_pair;
 use crate::geometry::SpatialGrid3D;

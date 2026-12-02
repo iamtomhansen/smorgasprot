@@ -9,7 +9,8 @@ use crate::state::{
 use crate::style::palette::darken;
 use crate::style::{ContactPalette, Palette};
 use egui::Color32;
-use smorgasprot_core::{AminoAcid, AtomNode, EdgeKind, InterfaceEdge, InterfaceSide, ResidueTerritory, print_three_letter_code, residue_full_name};
+use smorgasprot_core::{AtomNode, EdgeKind, InterfaceEdge, InterfaceSide, ResidueTerritory};
+use smorgasprot_core::chemistry::amino_acids::{AminoAcid, print_three_letter_code, residue_full_name};
 use smorgasprot_core::structure::BondKind;
 
 /// Base fill color for a 3D chain molecular surface under the active [`ChainColorLens`].

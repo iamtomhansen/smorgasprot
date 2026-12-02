@@ -23,7 +23,7 @@
 //! - Route metal–carboxylate interactions to [`crate::interactions::coordinations`] once
 //!   implemented.
 
-use crate::amino_acids::ElementExt;
+use crate::chemistry::amino_acids::ElementExt;
 use crate::structure::{AtomRecord, ResidueRecord};
 use crate::physics::ContactParams;
 
