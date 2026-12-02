@@ -1,10 +1,14 @@
 //! 2D power diagrams restricted to each site's own disc, with radii fitted to target areas.
 //!
 //! ## Summary
-//! A site with center `c` and radius `ρ` claims every point `x` with power `|x − c|² − ρ² ≤ 0` that
-//! no other site claims with lower power, so neighboring regions meet along straight radical axes.
-//! [`fit_power_radii`] adjusts the radii until every region has its target area, so a site with a
-//! positive target always keeps a non-empty region, however large its neighbors.
+//! A Voronoi diagram to partition a plane into regions with straight edges. Uses a power function
+//! to push the boundaries into each other, so larger sites claim more area when up against smaller
+//! sites. The main function if [`fit_power_radii`] which takes a set of coordinates and target
+//! areas and returns a [`PowerFit`], which contains the [`FittedRegion`]s, allowing both aggregate
+//! and granular statistical analysis.
+//! 
+//! A site with center `c` and radius `ρ` claims every point `x` with power `|x − c|² − ρ² ≤ 0`.
+//! Radii are then iteratively adjusted until every region has its target area.
 //!
 //! ## Considerations
 //! - **Region geometry**: each region is a regular polygon, scaled to the disc's exact area, clipped
@@ -16,12 +20,6 @@
 //!   respond to its weight), so fitting starts from equal weights, where each region contains its
 //!   own site, and the backtracking line search rejects any step that shrinks a region below a
 //!   floor.
-//!
-//! ## References
-//! - Aurenhammer, F., Hoffmann, F., Aronov, B. (1998). Minkowski-type theorems and least-squares
-//!   clustering. Algorithmica, 20, 61–76.
-//! - Kitagawa, J., Mérigot, Q., Thibert, B. (2019). Convergence of a Newton algorithm for
-//!   semi-discrete optimal transport. Journal of the European Mathematical Society, 21(9).
 
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
@@ -35,17 +33,70 @@ const DISC_SEGMENTS: usize = 64;
 /// Smallest Newton step fraction the line search tries before giving up.
 const MIN_STEP_FRACTION: f32 = 1.0 / 64.0;
 
-/// Result of [`fit_power_radii`].
+/// A single site's fitted region.
+#[derive(Clone, Debug)]
+pub struct FittedRegion {
+    /// Fitted power radius `ρ` of the site.
+    pub fitted_radius: f32,
+    /// Target radius `√(target_area / π)` of the site.
+    pub target_radius: f32,
+    /// Area of the site's clipped region at `fitted_radius`.
+    pub fitted_area: f32,
+}
+
+impl FittedRegion {
+    /// Returns the signed relative error `(fitted_area − target_area) / target_area`.
+    pub fn relative_area_error(&self) -> f32 {
+        let target_area = self.target_radius * self.target_radius * PI;
+        if target_area > 0.0 {
+            (self.fitted_area - target_area) / target_area
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Result of [`fit_power_radii`]: Contains the fitted reginos for the power diagram and a number
+/// of methods for aggregate statistics from them.
 #[derive(Clone, Debug)]
 pub struct PowerFit {
-    /// Fitted radius `ρ` of each site.
-    pub radii: Vec<f32>,
-    /// Region area of each site at `radii`.
-    pub areas: Vec<f32>,
-    /// Newton iterations used.
+    /// Per-site fitted radius, area, and target area, in input site order.
+    pub regions: Vec<FittedRegion>,
+    /// Newton iterations used to fit the power radii.
     pub iterations: usize,
-    /// Largest `|area − target| / target` at `radii`.
-    pub max_relative_error: f32,
+    /// Relative area error tolerance requested by the caller.
+    pub tolerance: f32,
+}
+
+impl PowerFit {
+    /// Fitted radius `ρ` of each site, in input site order.
+    pub fn radii(&self) -> Vec<f32> {
+        self.regions.iter().map(|r| r.fitted_radius).collect()
+    }
+
+    /// Largest `|area − target| / target` across all sites.
+    pub fn max_relative_area_error(&self) -> f32 {
+        self.regions.iter().map(|r| r.relative_area_error().abs()).fold(0.0, f32::max)
+    }
+
+    /// Mean `|area − target| / target` across all sites.
+    pub fn mean_relative_area_error(&self) -> f32 {
+        if self.regions.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = self.regions.iter().map(|r| r.relative_area_error().abs()).sum();
+        sum / self.regions.len() as f32
+    }
+
+    /// Sum of fitted region areas across all sites.
+    pub fn total_area(&self) -> f32 {
+        self.regions.iter().map(|r| r.fitted_area).sum()
+    }
+
+    /// True if every site reached its target area within `tolerance`.
+    pub fn converged(&self) -> bool {
+        self.max_relative_area_error() <= self.tolerance
+    }
 }
 
 /// Fits radii so each site's region has `target_areas[i]`, stopping once every relative error is
@@ -105,15 +156,20 @@ pub fn fit_power_radii(
         }
     }
 
-    let residual: Vec<f32> = targets.iter().zip(&state.areas).map(|(t, a)| t - a).collect();
-    PowerFit {
-        radii: weights.iter().map(|w| w.sqrt()).collect(),
-        max_relative_error: max_relative_error(&residual, &targets),
-        areas: state.areas,
-        iterations,
-    }
+    let regions = weights
+        .into_iter()
+        .zip(state.areas)
+        .zip(targets)
+        .map(|((w, fitted_area), target_area)| FittedRegion {
+            fitted_radius: w.sqrt(),
+            fitted_area,
+            target_radius: (target_area / PI).sqrt(),
+        })
+        .collect();
+    PowerFit { regions, iterations, tolerance }
 }
 
+/// On-the-fly check of the current maximum relative error. Used to check for convergence.
 fn max_relative_error(residual: &[f32], targets: &[f32]) -> f32 {
     residual.iter().zip(targets).map(|(r, t)| r.abs() / t.max(1e-3)).fold(0.0, f32::max)
 }
@@ -122,7 +178,8 @@ fn l2(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
 }
 
-/// Region areas at given weights, with the area Jacobian `∂A/∂w` (symmetric, diagonally dominant).
+/// Transient, internal data for on-the-fly evaluation of the area Jacobian.
+/// Area Jacobian: `∂A/∂w` (symmetric, diagonally dominant).
 struct Regions {
     areas: Vec<f32>,
     /// `∂A_i/∂w_i`.
@@ -234,10 +291,12 @@ fn overlapping_sites(centers: &[Vec2], radii: &[f32]) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Clipping a polygon by a half-plane, returning the new vertices and tags.
 #[derive(Clone, Copy)]
 enum EdgeSource {
+    /// Simple radial edge from the site's own disc.
     Disc,
-    /// Radical axis with site `j` at distance `dist`.
+    /// Radical axis with site `j` (perpendicular to `self`-`j`) at distance `dist`.
     Radical { j: usize, dist: f32 },
 }
 
@@ -310,7 +369,10 @@ mod tests {
     fn isolated_sites_keep_their_discs() {
         let centers = [Vec2::ZERO, Vec2::new(10.0, 0.0)];
         let fit = fit_power_radii(&centers, &[PI * 4.0, PI], 1e-3, 50);
-        assert!((fit.radii[0] - 2.0).abs() < 1e-3 && (fit.radii[1] - 1.0).abs() < 1e-3);
+        assert!(
+            (fit.regions[0].fitted_radius - 2.0).abs() < 1e-3
+                && (fit.regions[1].fitted_radius - 1.0).abs() < 1e-3
+        );
     }
 
     #[test]
@@ -318,14 +380,18 @@ mod tests {
         let centers = [Vec2::ZERO, Vec2::new(1.5, 0.0), Vec2::new(0.7, 1.2)];
         let targets = [30.0, 12.0, 20.0];
         let fit = fit_power_radii(&centers, &targets, 1e-3, 50);
-        assert!(fit.max_relative_error <= 1e-3, "error {}", fit.max_relative_error);
+        assert!(fit.max_relative_area_error() <= 1e-3, "error {}", fit.max_relative_area_error());
     }
 
     #[test]
     fn small_site_inside_large_disc_is_not_silenced() {
         let centers = [Vec2::ZERO, Vec2::new(0.8, 0.0)];
         let fit = fit_power_radii(&centers, &[50.0, 2.0], 1e-3, 50);
-        assert!((fit.areas[1] - 2.0).abs() / 2.0 < 2e-3, "small site area {}", fit.areas[1]);
+        assert!(
+            (fit.regions[1].fitted_area - 2.0).abs() / 2.0 < 2e-3,
+            "small site area {}",
+            fit.regions[1].fitted_area
+        );
     }
 
     #[test]
@@ -341,6 +407,11 @@ mod tests {
             }
         }
         let fit = fit_power_radii(&centers, &targets, 1e-3, 50);
-        assert!(fit.max_relative_error <= 1e-3, "error {} after {} it", fit.max_relative_error, fit.iterations);
+        assert!(
+            fit.max_relative_area_error() <= 1e-3,
+            "error {} after {} it",
+            fit.max_relative_area_error(),
+            fit.iterations
+        );
     }
 }

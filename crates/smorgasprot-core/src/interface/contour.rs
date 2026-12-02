@@ -173,8 +173,8 @@ pub fn compute_territory_contours(
         let centers: Vec<Vec2> = members.iter().map(|&(t, k)| terr_atoms[t][k].0).collect();
         let targets: Vec<f32> = members.iter().map(|&(t, k)| PI * terr_atoms[t][k].1.powi(2)).collect();
         let fit = fit_power_radii(&centers, &targets, AREA_FIT_TOLERANCE, AREA_FIT_MAX_ITERATIONS);
-        for (&(t, k), &rho) in members.iter().zip(&fit.radii) {
-            terr_atoms[t][k].1 = rho;
+        for (&(t, k), region) in members.iter().zip(&fit.regions) {
+            terr_atoms[t][k].1 = region.fitted_radius;
         }
     }
 
@@ -987,7 +987,7 @@ fn mean_atoms_inside(territories: &[ResidueTerritory], nodes: &[AtomNode], param
             .iter()
             .map(|&(_, a)| PI * atom_padding_radius_a(nodes[a].buried_sasa_a2, params).powi(2))
             .collect();
-        let radii = fit_power_radii(&centers, &targets, AREA_FIT_TOLERANCE, AREA_FIT_MAX_ITERATIONS).radii;
+        let radii = fit_power_radii(&centers, &targets, AREA_FIT_TOLERANCE, AREA_FIT_MAX_ITERATIONS).radii();
 
         // Only atoms whose disc covers a point can have a lower power there than the point's own atom.
         let max_r = radii.iter().copied().fold(0.0_f32, f32::max);

@@ -1,8 +1,13 @@
 //! Planar polygon utilities.
+//! 
+//! ## Summary
+//! Utilities for planar polygons. Normals are oriented using CCW winding (the right-hand rule).
 
 use glam::Vec2;
 
-/// Signed area of a closed polygon (positive when counter-clockwise).
+/// Signed area of a closed polygon. Positive when counter-clockwise. Holes are clockwise.
+/// Does not allow self-intersecting polygons (behaviour is undefined in that case).
+/// https://en.wikipedia.org/wiki/Shoelace_formula
 pub fn signed_area(poly: &[Vec2]) -> f32 {
     let n = poly.len();
     0.5 * (0..n).map(|i| poly[i].perp_dot(poly[(i + 1) % n])).sum::<f32>()
@@ -115,6 +120,7 @@ pub fn split_encroached_edges(loops: &[Vec<Vec2>], points: &[Vec2], max_edge: f3
         .collect()
 }
 
+/// Simple distance from a point (`p`) to the nearest point on a line segment (`a`,`b`).
 fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };

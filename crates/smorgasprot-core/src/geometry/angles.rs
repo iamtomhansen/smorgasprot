@@ -1,4 +1,8 @@
 //! Math for calculating angles in 3D space.
+//! 
+//! ## Summary
+//! Calculates angles and dihedrals from 3D coordinates, returning `None` for degenerate cases
+//! (e.g. collinear points), leaving it up to callers to decide how to handle those cases.
 
 use glam::Vec3;
 
