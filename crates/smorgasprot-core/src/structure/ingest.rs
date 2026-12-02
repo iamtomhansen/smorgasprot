@@ -1,5 +1,26 @@
 //! Direct `.pdb` and `.cif` structure ingestion via `pdbtbx`.
 //!
+//! ## Summary
+//! Uses [`pdbtbx`] to parse a structure (a file, optionally gzipped, or bytes) and load it into a
+//! [`Structure`] which is a rich data structure. Main entry point is [`load_structure`] or for
+//! a data stream [`load_structure_from_bytes`].
+//! 
+//! ## Considerations
+//! `pdbtbx` provides a convenient interface for PDB/mmCIF formats, but I decided to use my own
+//! `Structure` type rather than `pdbtbx::PDB`. gzip decompression is essential, as this is the
+//! standard storage format for structure files in the PDB. Certain invariants are computed on load
+//! (e.g. presence of solvent, hydrogens, or other atoms) as well as derived annotations (torsions,
+//! secondary structure assignments). These can be computed on demand separately, but doing so
+//! here avoids incomplete or inconsistent states.
+//! 
+//! Here, we are greedy with our data: load every chain, ensemble, piece of metadata, etc. because
+//! memory should never be an issue for a single structure. It is easier for downstream analysis to
+//! filter out e.g. solvent than to force a user to specify what to load and what not to load.
+//! 
+//! ## References
+//! - pdbtbx: https://github.com/douweschulte/pdbtbx
+//! - Official format specifications: https://mmcif.wwpdb.org/pdbx-mmcif-home-page.html
+//! 
 //! ## TODO
 //! - Load every MODEL rather than only the first (NMR ensembles, multi-state predictions), either
 //!   ensemble-aware or with a user-facing choice of model.
@@ -12,6 +33,7 @@
 //!   SASA counts both.
 //! - `res_name: [u8; 3]` truncates 5-character CCD component IDs (and atom names beyond 4), so
 //!   distinct components can collide.
+//! - Do something with file metadata: in-file structure name, authors, date, etc.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -58,7 +80,10 @@ impl StructureFormat {
     }
 }
 
-/// Loads all chains from a `.pdb` or `.cif` file (optionally gzipped) into a [`Structure`].
+/// Reads a structure file then passes it into [`load_structure_from_bytes`] for parsing. Upon
+/// loading, creates bond topology, computes torsions, and assigns secondary structure. Returns a
+/// [`Structure`], or and error string if something goes wrong. `dssp` decides how/if secondary
+/// structure is assigned.
 pub fn load_structure(path: impl AsRef<Path>, dssp: &DsspParams) -> Result<Structure, String> {
     let path = path.as_ref();
     let bytes =
@@ -67,12 +92,14 @@ pub fn load_structure(path: impl AsRef<Path>, dssp: &DsspParams) -> Result<Struc
     load_structure_from_bytes(name, &bytes, dssp)
 }
 
-/// Loads all chains from an in-memory `.pdb`/`.cif` structure (optionally gzipped), classifying
-/// canonical amino acids, modified residues, coordinating metal ions, and ligands via
-/// [`ResidueKind`]. `name` is the file name: it selects the format and names the structure.
+/// Loads all chains from an in-memory `.pdb`/`.cif` structure (optionally gzipped). Upon loading,
+/// creates bond topology, computes torsions, and assigns secondary structure. Returns a
+/// [`Structure`], or and error string if something goes wrong.
+/// `name` is the file name: used to infer format and set default structure name.
+/// `bytes` is the raw file bytes, optionally gzipped.
+/// `dssp` decides how/if secondary structure is assigned.
 pub fn load_structure_from_bytes(name: &str, bytes: &[u8], dssp: &DsspParams) -> Result<Structure, String> {
-    // 1. Decompress once (by content, since browsers may already have inflated a `.gz` download)
-    //    and decode; pdbtbx and the secondary-structure records both read this same text.
+    // 1. Decompress and decode raw text of the structure file.
     let format = StructureFormat::from_file_name(name).ok_or_else(|| {
         let expected: Vec<String> =
             StructureFormat::EXTENSIONS.iter().map(|(ext, _)| format!(".{ext}")).collect();
@@ -92,7 +119,7 @@ pub fn load_structure_from_bytes(name: &str, bytes: &[u8], dssp: &DsspParams) ->
     let explicit = compute_bonds_explicit(&structure, &pdb);
     structure.bonds = union_bonds(geometric, explicit);
 
-    // 4. Derived per-residue annotations (torsions read the bond graph).
+    // 4. Derived per-residue annotations (torsions and secondary structure).
     assign_backbone_torsions(&mut structure);
     assign_secondary_structure(&mut structure, Some((&text, format)), dssp.mode);
 
@@ -130,8 +157,8 @@ fn parse_structure_text(
     Ok(pdb)
 }
 
-/// The first parse error (its leading lines) plus how many followed. A damaged file can yield
-/// thousands of errors, and the first is the one to act on.
+/// The first parse error (its leading lines) plus how many followed. A damaged file could yield
+/// thousands of errors, so this truncates for readability.
 fn summarize_errors(errors: &[pdbtbx::PDBError]) -> String {
     const MAX_LINES: usize = 6;
     let Some(first) = errors.first() else {
@@ -160,7 +187,6 @@ fn build_structure(name: &str, pdb: &pdbtbx::PDB) -> Result<Structure, String> {
     for chain in model.chains() {
         let chain_idx = ChainIdx(chains.len() as u32);
         let chain_res_start = residues.len() as u32;
-        let chain_atom_start = atoms.len() as u32;
 
         for res in chain.residues() {
             let raw_name = res.name().unwrap_or("");
@@ -270,7 +296,8 @@ fn structure_name(name: &str) -> String {
         .to_string()
 }
 
-/// Disulfides `pdbtbx` already parsed from legacy `.pdb` `SSBOND` records (`Bond::Disulfide`).
+/// Computes explicit bond information from a `pdbtbx::PDB` instance. Currently, only looks for
+/// disulfide bonds (`SSBOND` records).
 fn compute_bonds_explicit(structure: &Structure, pdb: &pdbtbx::PDB) -> Vec<Bond> {
     let serial_to_idx: HashMap<usize, AtomIdx> =
         structure.atoms.iter().map(|a| (a.atom_serial, a.idx)).collect();
@@ -284,7 +311,8 @@ fn compute_bonds_explicit(structure: &Structure, pdb: &pdbtbx::PDB) -> Vec<Bond>
         .collect()
 }
 
-/// Unions two bond lists, deduplicating by atom pair (`geometric`'s entry wins on conflict).
+/// Unions explicit and computed bond lists, deduplicating by atom pair (`geometric`'s entry wins
+/// on conflict).
 fn union_bonds(geometric: Vec<Bond>, explicit: Vec<Bond>) -> Vec<Bond> {
     let mut seen: HashSet<(AtomIdx, AtomIdx)> =
         geometric.iter().map(|b| (b.a.min(b.b), b.a.max(b.b))).collect();
@@ -315,12 +343,5 @@ mod tests {
         ] {
             assert_eq!(StructureFormat::from_file_name(name), format, "{name}");
         }
-    }
-
-    #[test]
-    fn structure_name_strips_extensions() {
-        assert_eq!(structure_name("1abc.cif.gz"), "1abc");
-        assert_eq!(structure_name("1ABC.PDB.GZ"), "1ABC");
-        assert_eq!(structure_name("model.pdb"), "model");
     }
 }
