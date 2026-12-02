@@ -2,11 +2,14 @@
 //! noncovalent interactions.
 //!
 //! ## Summary
-//! Organizes all atom–atom connectivity in `smorgasprot-core` into two physical regimes:
+//! Organizes all atom–atom connectivity in `smorgasprot-core` into two physical categories:
 //! - **Covalent topology** ([`amino_acid_bonds`], [`covalent`], [`ss_bonds`], [`isopeptides`]):
 //!   fixed chemical bonds detected at structure load time.
 //! - **Noncovalent interactions** ([`h_bonds`], [`salt_bridges`], [`vdw_contacts`], [`coordinations`]):
 //!   spatial/electrostatic contacts evaluated across conformations and interfaces.
+//! 
+//! ## TODO
+//! - isopeptides and coordinations are currently unimplemented (placeholders only).
 
 pub mod amino_acid_bonds;
 pub mod coordinations;

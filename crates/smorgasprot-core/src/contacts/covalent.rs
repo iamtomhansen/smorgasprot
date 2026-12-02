@@ -14,10 +14,12 @@
 //! ## TODO
 //! - Submit a PR to `pdbtbx` adding full legacy bond parsing (e.g. CONECT records)
 
+use std::collections::HashSet;
+
 use super::amino_acid_bonds::residue_bonds;
 use super::ss_bonds::{SsBondParams, detect_ss_bonds};
 use crate::chemistry::amino_acids::ElementExt;
-use crate::structure::{AtomRecord, Bond, BondKind, BondOrder, Structure, Element};
+use crate::structure::{AtomIdx, AtomRecord, Bond, BondKind, BondOrder, Element, Structure};
 use crate::physics::is_adjacent_backbone_pair;
 use crate::geometry::SpatialGrid3D;
 
@@ -134,6 +136,10 @@ pub fn compute_bonds_geometric(complex: &Structure, p: &BondParams) -> Vec<Bond>
     }
 
     // 3. Tier 2: Geometric fallback for non-template residues and ligands.
+    // Make a hashset of all bonds from Tier 1 to avoid double-counting (lower index first).
+    let seen_tier1: HashSet<(AtomIdx, AtomIdx)> =
+        bonds.iter().map(|b| (b.a.min(b.b), b.a.max(b.b))).collect();
+
     let search_radius = max_bond_search_a(p);
     let mut grid = SpatialGrid3D::new(search_radius);
     for (i, atom) in complex.atoms.iter().enumerate() {
@@ -151,8 +157,11 @@ pub fn compute_bonds_geometric(complex: &Structure, p: &BondParams) -> Vec<Bond>
             let atom_b = &complex.atoms[j];
             let res_b_idx = atom_b.residue_idx.0 as usize;
 
-            // Skip pairs where both residues are already covered by Tier 1 templates.
-            if covered_residues[res_a_idx] && covered_residues[res_b_idx] {
+            // Skip pairs where both residues are already covered by Tier 1 templates, or
+            // where this exact atom pair was already bonded (modified amino acids were skipped).
+            if (covered_residues[res_a_idx] && covered_residues[res_b_idx])
+                || seen_tier1.contains(&(atom_a.idx.min(atom_b.idx), atom_a.idx.max(atom_b.idx)))
+            {
                 return;
             }
 

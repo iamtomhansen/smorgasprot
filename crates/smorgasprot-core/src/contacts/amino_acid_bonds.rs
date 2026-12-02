@@ -3,7 +3,9 @@
 //! ## Summary
 //! Defines intra-residue covalent connectivity for the 20 standard amino acids plus common
 //! selenized variants (`MSE`, `SEC`). The primary entry point is [`residue_bonds`], which maps a
-//! 3-letter PDB/mmCIF residue name to a static slice of [`AaBond`] records.
+//! 3-letter PDB/mmCIF residue name to a static slice of [`AaBond`] records. This is used just to
+//! define the bond order (single, double, aromatic) for each pair of bonded heavy atoms in a
+//! residue.
 //!
 //! ## Considerations
 //! This is a very simple implementation that only defines topology, and ignores all else about

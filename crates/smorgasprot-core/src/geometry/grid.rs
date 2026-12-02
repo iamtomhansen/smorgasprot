@@ -1,7 +1,10 @@
 //! Regular 2D and 3D sampling grids for scalar fields.
 //!
+//! ## Summary
 //! A grid describes only layout (origin, isotropic step, sample counts); callers own the sample
-//! values as a flat slice indexed by [`Grid2::index`] / [`Grid3::index`].
+//! values as a flat slice indexed by [`Grid2::index`] / [`Grid3::index`]. This module describes
+//! the layout of the grid, [`Grid2`] and [`Grid3`], which is used in other module, like
+//! [`crate::geometry::spatial_grid`], to implement spatial hashing and neighborhood queries.
 
 use glam::{Vec2, Vec3};
 
@@ -94,10 +97,15 @@ impl Grid2 {
 /// A regular 3D grid of `nx × ny × nz` samples, x-major (`index = (ix * ny + iy) * nz + iz`).
 #[derive(Clone, Copy, Debug)]
 pub struct Grid3 {
+    /// Origin of the sample at grid position `(0, 0, 0)`.
     pub origin: Vec3,
+    /// Isotropic spacing between samples along each axis.
     pub step: f32,
+    /// Number of samples along the x-axis (0..nx), symmetrically distributed.
     pub nx: usize,
+    /// Number of samples along the y-axis (0..ny), symmetrically distributed.
     pub ny: usize,
+    /// Number of samples along the z-axis (0..nz), symmetrically distributed.
     pub nz: usize,
 }
 

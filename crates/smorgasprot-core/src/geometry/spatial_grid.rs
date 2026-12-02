@@ -1,4 +1,8 @@
 //! Uniform 3D voxel spatial hash grid for fast neighborhood and contact queries.
+//! 
+//! ## Summary
+//! Using a grid allows for fast spatial queries: coarse partitioning the world into cells, then
+//! only searching nearby cells. [`SpatialGrid2D`] is a 2D grid and [`SpatialGrid3D`] is a 3D grid.
 
 use std::collections::HashMap;
 use glam::{IVec2, IVec3, Vec2, Vec3};
@@ -6,8 +10,11 @@ use glam::{IVec2, IVec3, Vec2, Vec3};
 /// Uniform 3D voxel spatial hash grid for fast neighborhood queries.
 #[derive(Debug, Clone)]
 pub struct SpatialGrid3D<T> {
+    /// Side length of each cubic cell in the grid.
     cell_size: f32,
+    /// Reciprocal of `cell_size`, cached for efficiency.
     inv_cell_size: f32,
+    /// Maps cell coordinates to a list of items in that cell, each with its position.
     cells: HashMap<IVec3, Vec<(T, Vec3)>>,
 }
 
@@ -70,7 +77,7 @@ impl<T: Copy> SpatialGrid3D<T> {
         }
     }
 
-    /// Returns the cell size of the grid.
+    /// Returns the side length of each cubic cell in the grid.
     pub fn cell_size(&self) -> f32 {
         self.cell_size
     }
@@ -85,8 +92,11 @@ impl<T: Copy> SpatialGrid3D<T> {
 /// Uniform 2D grid for fast neighborhood queries.
 #[derive(Debug, Clone)]
 pub struct SpatialGrid2D<T> {
+    /// Side length of each square cell in the grid.
     cell_size: f32,
+    /// Reciprocal of `cell_size`, cached for efficiency.
     inv_cell_size: f32,
+    /// Maps cell coordinates to a list of items in that cell, each with its position.
     cells: HashMap<IVec2, Vec<(T, Vec2)>>,
 }
 
@@ -147,7 +157,7 @@ impl<T: Copy> SpatialGrid2D<T> {
         }
     }
 
-    /// Returns the cell size of the grid.
+    /// The side length of each square cell in the grid.
     pub fn cell_size(&self) -> f32 {
         self.cell_size
     }

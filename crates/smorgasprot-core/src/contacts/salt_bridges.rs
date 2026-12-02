@@ -3,7 +3,8 @@
 //! ## Summary
 //! Identifies non-covalent salt bridges between oppositely charged sidechain functional atoms
 //! within a distance cutoff (`salt_bridge_max_dist_a`, default `4.0 Å`). The primary entry point
-//! is [`is_salt_bridge`].
+//! is [`is_salt_bridge`]. For now, we assume canonical charged residues (LYS/ARG/HIS, ASP/GLU)
+//! and won't consider CYS/TYR.
 //!
 //! ## Considerations
 //! - **Distance-based criterion**: Following Barlow & Thornton (1983), salt bridges are defined
@@ -20,8 +21,8 @@
 //!   https://doi.org/10.1016/S0022-2836(83)80284-8
 //!
 //! ## TODO
-//! - Route metal–carboxylate interactions to [`crate::interactions::coordinations`] once
-//!   implemented.
+//! - Route metal–carboxylate interactions to [`crate::contacts::coordinations`] once implemented.
+//! - Use chematic to classify charged functional atoms, rather than relying on just residue type.
 
 use crate::chemistry::amino_acids::ElementExt;
 use crate::structure::{AtomRecord, ResidueRecord};
@@ -41,6 +42,7 @@ pub fn is_salt_bridge(
     dist_a <= p.salt_bridge_max_dist_a && is_opposite_charged_atoms(atom_a, res_a, atom_b, res_b)
 }
 
+/// Returns true if `atom` is a positively charged sidechain functional atom (LYS/ARG/HIS).
 fn is_positive_sidechain_atom(atom: &AtomRecord, res: &ResidueRecord) -> bool {
     if let Some(aa) = res.kind.amino_acid() {
         let aname = std::str::from_utf8(&atom.atom_name).unwrap_or("");
@@ -50,6 +52,7 @@ fn is_positive_sidechain_atom(atom: &AtomRecord, res: &ResidueRecord) -> bool {
     }
 }
 
+/// Returns true if `atom` is a negatively charged sidechain functional atom (ASP/GLU).
 fn is_negative_sidechain_atom(atom: &AtomRecord, res: &ResidueRecord) -> bool {
     if let Some(aa) = res.kind.amino_acid() {
         let aname = std::str::from_utf8(&atom.atom_name).unwrap_or("");
@@ -59,6 +62,7 @@ fn is_negative_sidechain_atom(atom: &AtomRecord, res: &ResidueRecord) -> bool {
     }
 }
 
+/// Returns true if `atom_a` and `atom_b` are oppositely charged sidechain functional atoms.
 fn is_opposite_charged_atoms(
     atom_a: &AtomRecord,
     res_a: &ResidueRecord,

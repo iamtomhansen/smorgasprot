@@ -1,4 +1,17 @@
 //! Backbone torsion angles (φ, ψ, ω).
+//! 
+//! ## Summary
+//! Helper module to compute torsion angles for atomic bonds and for amino acid backbones. For
+//! proteins, the main function is [`assign_backbone_torsions`], which computes φ, ψ and ω for
+//! every residue and safely handles missing atoms and terminal residues.
+//! 
+//! ## Considerations
+//! Torsion angles are computed in degrees, where positive angles are right-handed rotations about
+//! the bond axis. Because of the way that dihedral angles are defined, that axis goes from N-Cα
+//! for φ, Cα-C for ψ, and C-N for ω.
+//! 
+//! ## TODO
+//! - Sidechain torsions (χ1–χ6) for amino acids and ligands should live here.
 
 use std::collections::HashSet;
 

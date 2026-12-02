@@ -18,6 +18,10 @@
 //!   https://doi.org/10.1016/0079-6107(84)90007-5
 //! - McDonald, I. K., Thornton, J. M. (1994). Satisfying hydrogen bonding potential in proteins.
 //!   https://doi.org/10.1006/jmbi.1994.1334
+//! 
+//! ## TODO
+//! - Use chematic to classify donors/acceptors and their covalent bases, rather than relying on
+//!   `ElementExt::is_h_bond_partner`.
 
 use glam::Vec3;
 

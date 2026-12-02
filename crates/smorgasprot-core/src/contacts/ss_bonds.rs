@@ -7,8 +7,8 @@
 //! constrained due to lone-pair repulsion and "hyperconjugation".
 //!
 //! ## Considerations
-//! - **Cysteine `SG` specificity**: Only sulfur atoms named `SG` are considered, preventing
-//!   methionine `SD` atoms from being misclassified as disulfides.
+//! Only eligible sulfurs are considered, preventing methionine `SD` atoms from being
+//! misclassified as disulfides.
 //! - **Distance**: Canonical S-S bond length is ~2.03 Å; [`SsBondParams`] allows a configurable
 //!   window (`min_ss_dist_a`..=`max_ss_dist_a`) to accommodate refinement noise while rejecting
 //!   non-bonded contacts or severe clashes.
@@ -20,6 +20,8 @@
 //!   right-handed (+90°) and left-handed (−90°) disulfides uniformly.
 //! - **Missing `Cβ` fallback**: If either residue lacks a `Cβ` atom (e.g., incomplete model),
 //!   angle/dihedral checks are skipped for that pair and distance alone decides.
+//! - **Modifications**: Modified cysteines (e.g., `CSO`, `CME`) are already oxidized and unable
+//!   to form disulfides.
 //!
 //! ## References
 //! - Petersen, M. T., Jonson, P. H., Petersen, S. B. (1999). Amino acid neighbours and detailed
@@ -56,24 +58,38 @@ crate::param_group! {
     }
 }
 
-/// Detects inter-residue disulfide (`SG-SG`) bonds satisfying distance, `Cβ-Sγ-Sγ'` bond angle,
+/// Returns true if `atom` is a sulfur eligible for disulfide detection: any non-`SD` sulfur on
+/// non-polypeptide components, or `SG` on `CYS`/`CYX` residues (excluding oxidized/modified cysteines).
+fn is_disulfide_sulfur(structure: &Structure, atom: &crate::structure::AtomRecord) -> bool {
+    if atom.element != Element::S || &atom.atom_name == b"SD  " {
+        return false;
+    }
+    let res = structure.residue(atom.residue_idx);
+    if res.kind.is_polypeptide() {
+        matches!(&res.res_name[..3], b"CYS" | b"CYX")
+    } else {
+        true
+    }
+}
+
+/// Detects inter-residue disulfide (`S-S`) bonds satisfying distance, `Cβ-Sγ-Sγ'` bond angle,
 /// and `|χ_SS|` dihedral constraints.
 pub fn detect_ss_bonds(structure: &Structure, p: &SsBondParams) -> Vec<Bond> {
     let mut bonds = Vec::new();
     let min_sq = p.min_ss_dist_a * p.min_ss_dist_a;
     let max_sq = p.max_ss_dist_a * p.max_ss_dist_a;
 
-    // 1. Index all cysteine SG sulfur atoms in a spatial grid.
+    // 1. Index all eligible sulfur atoms in a spatial grid.
     let mut grid = SpatialGrid3D::new(p.max_ss_dist_a);
     for (i, atom) in structure.atoms.iter().enumerate() {
-        if atom.element == Element::S && &atom.atom_name == b"SG  " {
+        if is_disulfide_sulfur(structure, atom) {
             grid.insert(i as u32, atom.pos_3d);
         }
     }
 
-    // 2. Query pairs of SG atoms across different residues and validate geometry.
+    // 2. Query pairs of sulfur atoms across different residues and validate geometry.
     for (i, atom_a) in structure.atoms.iter().enumerate() {
-        if atom_a.element != Element::S || &atom_a.atom_name != b"SG  " {
+        if !is_disulfide_sulfur(structure, atom_a) {
             continue;
         }
         grid.query_radius(atom_a.pos_3d, p.max_ss_dist_a, |j, _pos, dist_sq| {
