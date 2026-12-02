@@ -49,7 +49,7 @@ pub fn extract_dual_surface_net(
 ) -> SurfaceMesh {
     let grid = Grid3 { origin: min_pt, step, nx, ny, nz };
     let net = surface_net_3d(&grid, psi, Smoothing { passes: 2, factor: 0.40 });
-    if net.positions.is_empty() {
+    if net.vertices.is_empty() {
         return SurfaceMesh::default();
     }
 
@@ -72,7 +72,7 @@ pub fn extract_dual_surface_net(
     let sample = |p: Vec3| psi[grid.nearest_index(p)];
     let eps = step * 0.5;
     let normals = net
-        .positions
+        .vertices
         .iter()
         .map(|&p| {
             let g = Vec3::new(
@@ -86,7 +86,7 @@ pub fn extract_dual_surface_net(
         .collect();
 
     SurfaceMesh {
-        vertices: net.positions.iter().map(|p| p.to_array()).collect(),
+        vertices: net.vertices.iter().map(|p| p.to_array()).collect(),
         normals,
         nearest_atom,
         triangles: net.triangles,

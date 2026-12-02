@@ -431,11 +431,11 @@ pub fn build_chain_surface_mesh_with_preset(
     // 4. Extract the zero-isosurface (Gibson 1998 constrained elastic surface net); smoothing keeps
     //    each vertex inside its voxel cell so single-atom bulges cannot collapse past neighbors.
     let net = surface_net_3d(&grid, &sdf, Smoothing { passes: params.smooth_passes, factor: 0.45 });
-    if net.positions.is_empty() {
+    if net.vertices.is_empty() {
         return SurfaceMesh::default();
     }
     let triangles = net.triangles;
-    let mut dual_positions = net.positions;
+    let mut dual_positions = net.vertices;
     let dual_cell_min: Vec<Vec3> = net.cells.iter().map(|&[ix, iy, iz]| grid.point(ix, iy, iz)).collect();
 
     // 5. Seed each vertex's nearest atom from its cell corners (kept when no atom is in reach of

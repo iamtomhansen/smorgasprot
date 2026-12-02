@@ -39,9 +39,13 @@ pub const CUBE_EDGES: [[usize; 2]; 12] = [
 /// A regular 2D grid of `nx × ny` samples, row-major (`index = iy * nx + ix`).
 #[derive(Clone, Copy, Debug)]
 pub struct Grid2 {
+    /// Origin of the sample at grid position `(0, 0)`.
     pub origin: Vec2,
+    /// Isotropic spacing between samples along each axis.
     pub step: f32,
+    /// Number of samples along the x-axis (0..nx), symmetrically distributed.
     pub nx: usize,
+    /// Number of samples along the y-axis (0..ny), symmetrically distributed.
     pub ny: usize,
 }
 
@@ -58,11 +62,13 @@ impl Grid2 {
         self.nx * self.ny
     }
 
+    /// Returns true if the grid has no samples.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Index of sample `(ix, iy)`.
     #[inline]
     pub fn index(&self, ix: usize, iy: usize) -> usize {
         iy * self.nx + ix
@@ -130,6 +136,7 @@ impl Grid3 {
         self.nx * self.ny * self.nz
     }
 
+    /// Returns true if the grid has no samples.
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -141,6 +148,7 @@ impl Grid3 {
         [self.ny * self.nz, self.nz, 1]
     }
 
+    /// Index of sample `(ix, iy, iz)`.
     #[inline]
     pub fn index(&self, ix: usize, iy: usize, iz: usize) -> usize {
         (ix * self.ny + iy) * self.nz + iz

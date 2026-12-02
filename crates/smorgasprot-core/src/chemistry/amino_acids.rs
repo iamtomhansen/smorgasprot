@@ -104,36 +104,62 @@ impl ElementExt for Element {
 /// High-level chemical grouping for presentation lenses and mutation matrices.
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ChemistryClass {
+    /// Aliphatic/hydrophobic sidechains (Ala, Val, Leu, Ile, Met).
     Aliphatic,
+    /// Aromatic sidechains (Phe, Tyr, Trp).
     Aromatic,
+    /// Polar, uncharged sidechains (Ser, Thr, Asn, Gln, Cys).
     PolarNeutral,
+    /// Positively charged sidechains (Lys, Arg, His).
     Positive,
+    /// Negatively charged sidechains (Asp, Glu).
     Negative,
+    /// Special cases: Glycine (no sidechain) and Proline (sidechain cyclizes back to backbone).
     SpecialGlyPro,
 }
 
 /// The 20 canonical amino acids.
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AminoAcid {
+    /// Alanine.
     Ala,
+    /// Arginine.
     Arg,
+    /// Asparagine.
     Asn,
+    /// Aspartate.
     Asp,
+    /// Cysteine.
     Cys,
+    /// Glutamine.
     Gln,
+    /// Glutamate.
     Glu,
+    /// Glycine.
     Gly,
+    /// Histidine.
     His,
+    /// Isoleucine.
     Ile,
+    /// Leucine.
     Leu,
+    /// Lysine.
     Lys,
+    /// Methionine.
     Met,
+    /// Phenylalanine.
     Phe,
+    /// Proline.
     Pro,
+    /// Serine.
     Ser,
+    /// Threonine.
     Thr,
+    /// Tryptophan.
     Trp,
+    /// Tyrosine.
     Tyr,
+    /// Valine.
     Val,
 }
 

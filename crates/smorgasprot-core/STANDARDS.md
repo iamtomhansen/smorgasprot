@@ -1,6 +1,6 @@
 # Scientific Coding Standards (`smorgasprot-core`)
 
-This document defines the self-imposed coding, documentation, and reproducibility standards for `smorgasprot-core`. My goal is **scientific legibility**: every module and algorithm should be accurate, reproducible, interpretable, and explainable to a domain scientist. This is my best attempt at bringing *literate programming* (Ziemann, Poulain, & Bora, 2023) to idiomatic Rust.
+This document defines the self-imposed coding, documentation, and reproducibility standards for `smorgasprot-core`. My goal is **scientific legibility**: every module and algorithm should be accurate, reproducible, interpretable, and explainable to a domain scientist. This is my best attempt at bringing *literate programming* ([Ziemann, Poulain, & Bora, 2023](https://doi.org/10.1093/bib/bbad375)) to idiomatic Rust.
 
 ---
 
@@ -16,7 +16,7 @@ Every `.rs` file in `smorgasprot-core` must begin with a `//!` module-level doc 
 //! ## Summary
 //! Plain-English, explanation of the scientific or geometric problem solved here.
 //! Introduce the main entry points (e.g., [`function_one`]) and primary data structures
-//! (e.g., [`StructOne`]) using intra-doc links, and describe the high-level data flow.
+//! (e.g., [`MyStruct`]) using intra-doc links, and describe the high-level data flow.
 //!
 //! ## Considerations
 //! - Corner cases that are handled vs. explicitly not handled.

@@ -25,8 +25,11 @@ use crate::structure::BondOrder;
 /// A single intra-residue covalent bond in a chemical component template.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AaBond {
+    /// The first atom in the bond, by atom name (e.g. "CA", "CB", "SD").
     pub atom_a: &'static str,
+    /// The second atom in the bond, by atom name (e.g. "CA", "CB", "SD").
     pub atom_b: &'static str,
+    /// The bond order (single, double, aromatic).
     pub order: BondOrder,
 }
 

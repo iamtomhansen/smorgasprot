@@ -33,9 +33,11 @@ pub struct Smoothing {
 /// A 3D surface net: vertices, their generating cells, and triangles.
 #[derive(Clone, Debug, Default)]
 pub struct SurfaceNet3 {
-    pub positions: Vec<Vec3>,
+    /// 3D positions of each dual vertex, in grid coordinates (0..nx, 0..ny, 0..nz).
+    pub vertices: Vec<Vec3>,
     /// Generating cell `(ix, iy, iz)` of each vertex, named by its minimum corner sample.
     pub cells: Vec<[usize; 3]>,
+    /// Triangles connecting the dual vertices, each as a triplet of vertex indices.
     pub triangles: Vec<[u32; 3]>,
 }
 
@@ -45,8 +47,6 @@ fn crossing_t(v0: f32, v1: f32) -> f32 {
     let denom = v0 - v1;
     if denom.abs() > 1e-6 { (v0 / denom).clamp(0.0, 1.0) } else { 0.5 }
 }
-
-// --- 3D -----------------------------------------------------------------------------------------
 
 /// Extracts the boundary of `values < 0` on `grid` as a triangle mesh.
 pub fn surface_net_3d(grid: &Grid3, values: &[f32], smoothing: Smoothing) -> SurfaceNet3 {
@@ -107,7 +107,7 @@ pub fn surface_net_3d(grid: &Grid3, values: &[f32], smoothing: Smoothing) -> Sur
                 if s0 != (values[g0 + stride_x] < 0.0) {
                     let quad =
                         [vert(ix, iy - 1, iz - 1), vert(ix, iy, iz - 1), vert(ix, iy, iz), vert(ix, iy - 1, iz)];
-                    emit_quad(&mut triangles, quad, !s0);
+                    emit_quad_3d(&mut triangles, quad, !s0);
                 }
             }
         }
@@ -120,7 +120,7 @@ pub fn surface_net_3d(grid: &Grid3, values: &[f32], smoothing: Smoothing) -> Sur
                 if s0 != (values[g0 + stride_y] < 0.0) {
                     let quad =
                         [vert(ix - 1, iy, iz - 1), vert(ix - 1, iy, iz), vert(ix, iy, iz), vert(ix, iy, iz - 1)];
-                    emit_quad(&mut triangles, quad, !s0);
+                    emit_quad_3d(&mut triangles, quad, !s0);
                 }
             }
         }
@@ -133,7 +133,7 @@ pub fn surface_net_3d(grid: &Grid3, values: &[f32], smoothing: Smoothing) -> Sur
                 if s0 != (values[g0 + stride_z] < 0.0) {
                     let quad =
                         [vert(ix - 1, iy - 1, iz), vert(ix, iy - 1, iz), vert(ix, iy, iz), vert(ix - 1, iy, iz)];
-                    emit_quad(&mut triangles, quad, !s0);
+                    emit_quad_3d(&mut triangles, quad, !s0);
                 }
             }
         }
@@ -163,12 +163,12 @@ pub fn surface_net_3d(grid: &Grid3, values: &[f32], smoothing: Smoothing) -> Sur
         }
     }
 
-    SurfaceNet3 { positions, cells, triangles }
+    SurfaceNet3 { vertices: positions, cells, triangles }
 }
 
 /// Emits two triangles for a quad of dual vertices, skipping quads touching a vertexless cell.
 #[inline]
-fn emit_quad(triangles: &mut Vec<[u32; 3]>, [v0, v1, v2, v3]: [u32; 4], flip: bool) {
+fn emit_quad_3d(triangles: &mut Vec<[u32; 3]>, [v0, v1, v2, v3]: [u32; 4], flip: bool) {
     if v0 == u32::MAX || v1 == u32::MAX || v2 == u32::MAX || v3 == u32::MAX {
         return;
     }
@@ -181,14 +181,14 @@ fn emit_quad(triangles: &mut Vec<[u32; 3]>, [v0, v1, v2, v3]: [u32; 4], flip: bo
     }
 }
 
-// --- 2D -----------------------------------------------------------------------------------------
-
 /// Cell edges in corner order: bottom (c0–c1), right (c1–c2), top (c3–c2), left (c0–c3), with
 /// corners c0 = (0, 0), c1 = (1, 0), c2 = (1, 1), c3 = (0, 1).
 const SQUARE_EDGES: [[usize; 2]; 4] = [[0, 1], [1, 2], [3, 2], [0, 3]];
+/// Unit-square corner offsets in CCW order: c0=(0,0), c1=(1,0), c2=(1,1), c3=(0,1).
 const SQUARE_CORNERS: [Vec2; 4] = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
 /// The two edges meeting at each corner.
 const CORNER_EDGES: [[usize; 2]; 4] = [[3, 0], [0, 1], [1, 2], [2, 3]];
+/// Edge index into [`SQUARE_EDGES`] for each side of a 2D cell.
 const BOTTOM: usize = 0;
 const RIGHT: usize = 1;
 const TOP: usize = 2;
@@ -385,6 +385,6 @@ mod tests {
         }
         let net = surface_net_3d(&grid, &values, Smoothing { passes: 2, factor: 0.4 });
         assert!(!net.triangles.is_empty());
-        assert!(net.positions.iter().all(|p| (p.length() - 2.0).abs() < 0.1));
+        assert!(net.vertices.iter().all(|p| (p.length() - 2.0).abs() < 0.1));
     }
 }
