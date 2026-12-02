@@ -225,7 +225,6 @@ fn build_structure(name: &str, pdb: &pdbtbx::PDB) -> Result<Structure, String> {
                 idx: chain_idx,
                 chain_id: ChainName::new(chain.id()),
                 residue_range: (chain_res_start, chain_res_end),
-                atom_range: (chain_atom_start, atoms.len() as u32),
             });
         }
     }

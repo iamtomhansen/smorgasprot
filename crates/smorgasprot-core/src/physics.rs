@@ -345,7 +345,8 @@ pub fn extract_3d_interface_graph(
             let t_idx = TerritoryIdx(territories.len() as u32);
             let res = structure.residue(atom.residue_idx);
             let chain_id = &structure.chain(res.chain_idx).chain_id;
-            let title_name = print_three_letter_code(&res.res_name);
+            let res3: [u8; 3] = [res.res_name[0], res.res_name[1], res.res_name[2]];
+            let title_name = print_three_letter_code(&res3);
             let ins_str = if res.ins_code == ' ' {
                 String::new()
             } else {

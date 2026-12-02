@@ -253,10 +253,14 @@ pub enum BondKind {
 /// Covalent bond multiplicity / aromaticity (ready for future bond-order & ring perception).
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum BondOrder {
+    /// Single bond (σ).
     #[default]
     Single,
+    /// Double bond (σ + π).
     Double,
+    /// Triple bond (σ + 2π).
     Triple,
+    /// Aromatic bond (delocalized π).
     Aromatic,
 }
 
@@ -277,22 +281,46 @@ pub struct ChainRecord {
     pub idx: ChainIdx,
     /// The chain's identifier from the source file (e.g. "A", "B").
     pub chain_id: ChainName,
+    /// Dense index into [`Structure::residues`] (0-based) from first residue in this chain to the last.
     pub residue_range: (u32, u32),
-    pub atom_range: (u32, u32),
+}
+
+impl ChainRecord {
+    /// Dense index into [`Structure::atoms`] (0-based) from first atom in this chain to the last.
+    #[inline]
+    pub fn atom_range(&self, structure: &Structure) -> (u32, u32) {
+        if self.residue_range.0 >= self.residue_range.1 {
+            return (0, 0);
+        }
+        let start = structure.residues[self.residue_range.0 as usize].atom_range.0;
+        let end = structure.residues[self.residue_range.1 as usize - 1].atom_range.1;
+        (start, end)
+    }
 }
 
 /// Data for a single residue (or coordinating ion / ligand) in a [`Structure`].
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ResidueRecord {
+    /// Dense index into [`Structure::residues`] (0-based).
     pub idx: ResidueIdx,
+    /// Dense index into [`Structure::chains`] (0-based).
     pub chain_idx: ChainIdx,
+    /// Internal variation on mmCIF `_entity.type`, sets whether this is an amino acid, small molecule, etc.
     pub kind: ResidueKind,
+    /// PDB `res_seq` / mmCIF `label_seq_id` (1-based).
     pub seq_num: i32,
+    /// PDB insertion code. Occasionally used to distinguish residues with the same `res_seq` (e.g. 100A, 100B).
     pub ins_code: char,
-    pub res_name: [u8; 3],
+    /// PDB `res_id` / mmCIF `label_comp_id` (e.g. "ALA", "GLY", "HOH", "HEM").
+    pub res_name: [u8; 5],
+    /// Assigned secondary structure for this residue (from `dssp`).
     pub sec_struct: SecStruct,
+    /// Backbone torsion angles φ, ψ, ω for this residue.
     pub bb_torsions: BackboneTorsions,
+    /// Sidechain torsion angles χ1–χ6 (up to 6 to accommodate modified sidechains) for this 
+    /// residue.
     pub sc_torsions: SidechainTorsions,
+    /// Dense index into [`Structure::atoms`] (0-based) from first atom in this residue to the last.
     pub atom_range: (u32, u32),
 }
 
@@ -333,7 +361,8 @@ pub struct AtomRecord {
     pub vdw_radius_a: f32,
     /// Atom position in 3D space, in Ångstroms.
     pub pos_3d: Vec3,
-    /// B-factor (temperature factor) for the atom.
+    /// Debye-Waller/Thermal/B-factor (temperature factor) for the atom (Å²). Also holds AlphaFold
+    /// predicted local distance difference test (pLDDT) confidence scores [0, 100].
     pub b_factor: f32,
     /// Occupancy for the atom (fraction of the time the atom is present in this location).
     pub occupancy: f32,

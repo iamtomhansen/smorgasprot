@@ -569,7 +569,7 @@ fn backbone_residues(structure: &Structure) -> Vec<DsspResidue> {
         });
         let segment = residues.last().map_or(0, |p| p.segment + u32::from(prev.is_none()));
         let h = prev
-            .filter(|_| res.res_name != *b"PRO")
+            .filter(|_| &res.res_name[..3] != b"PRO")
             .and_then(|p| (p.c - p.o).try_normalize())
             .map(|co| n + co);
 

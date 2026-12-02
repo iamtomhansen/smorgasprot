@@ -257,8 +257,9 @@ pub fn build_chain_surface_mesh_with_preset(
     params: &SurfaceParams,
 ) -> SurfaceMesh {
     let chain = &complex.chains[chain_idx.0 as usize];
-    let start_atom = chain.atom_range.0 as usize;
-    let end_atom = chain.atom_range.1 as usize;
+    let (start_atom, end_atom) = chain.atom_range(complex);
+    let start_atom = start_atom as usize;
+    let end_atom = end_atom as usize;
     if start_atom >= end_atom {
         return SurfaceMesh::default();
     }
@@ -593,8 +594,9 @@ pub fn compute_chain_explode_offsets(complex: &Structure) -> Vec<[f32; 3]> {
     let mut centroids = Vec::with_capacity(n);
     let mut radii = Vec::with_capacity(n);
     for chain in &complex.chains {
-        let start = chain.atom_range.0 as usize;
-        let end = (chain.atom_range.1 as usize).min(complex.atoms.len());
+        let (start, end) = chain.atom_range(complex);
+        let start = start as usize;
+        let end = (end as usize).min(complex.atoms.len());
         if start >= end {
             centroids.push(Vec3::ZERO);
             radii.push(4.0_f32);

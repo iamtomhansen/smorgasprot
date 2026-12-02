@@ -8,9 +8,9 @@
 //! Bondi VDW radii and Kyte-Doolittle hydropahty are de facto standards, but others exist.
 //!
 //! ## References
-//! 1. Kyte, J., & Doolittle, R. F. (1982). A simple method for displaying the hydropathic
-//!    character of a protein. https://doi.org/10.1016/0022-2836(82)90515-0
-//! 2. Bondi, A. (1964). van der Waals Volumes and Radii. https://doi.org/10.1021/j100785a001
+//! - Kyte, J., & Doolittle, R. F. (1982). A simple method for displaying the hydropathic
+//!   character of a protein. https://doi.org/10.1016/0022-2836(82)90515-0
+//! - Alvarez, S. (2013). A cartography of the van der Waals territories. https://doi.org/10.1039/c3dt50599e
 //!
 //! ## TODO:
 //! - This is not exhaustive... I should use the entire PDB chemical component dictionary
@@ -20,6 +20,9 @@
 use pdbtbx::Element;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
+
+/// If for some reason the van der Waals radius is not defined, use this fallback value.
+const FALLBACK_VDW_RADIUS_A: f64 = 1.75;
 
 /// Extension methods on [`pdbtbx::Element`] for biophysical classification and van der Waals radii.
 pub trait ElementExt {
@@ -35,7 +38,7 @@ pub trait ElementExt {
     /// Returns true if the element is a biologically common metal ion (`Zn`, `Mg`, `Ca`, `Fe`, `Cu`, `Co`, `Mn`, `Ni`, `Na`, `K`, etc.).
     fn is_metal_ion(self) -> bool;
 
-    /// Returns the Bondi (1964) / Mantina (2009) van der Waals radius in Angstroms via `pdbtbx::Element::atomic_radius()`.
+    /// Returns the van der Waals radius in Angstroms via `pdbtbx::Element::atomic_radius()` (Alvarez, S. (2013)).
     fn vdw_radius_a(self) -> f32;
 
     /// Returns the single-bond covalent radius (A) for this element (`pdbtbx::Element::atomic_radius().covalent_single`).
@@ -89,7 +92,7 @@ impl ElementExt for Element {
 
     #[inline]
     fn vdw_radius_a(self) -> f32 {
-        self.atomic_radius().van_der_waals.unwrap_or(1.75) as f32
+        self.atomic_radius().van_der_waals.unwrap_or(FALLBACK_VDW_RADIUS_A) as f32
     }
 
     #[inline]
@@ -337,7 +340,7 @@ impl AminoAcid {
         }
     }
 
-    /// Kyte & Doolittle (1982) hydropathy index (*J. Mol. Biol.* 157:105–132).
+    /// Kyte & Doolittle (1982) hydropathy index.
     pub const fn hydropathy_kyte_doolittle(self) -> f32 {
         match self {
             Self::Ile => 4.5,
@@ -422,7 +425,7 @@ impl ResidueKind {
             "SEP" => return Self::ModifiedAminoAcid(Some(AminoAcid::Ser)),
             "TPO" => return Self::ModifiedAminoAcid(Some(AminoAcid::Thr)),
             "PTR" => return Self::ModifiedAminoAcid(Some(AminoAcid::Tyr)),
-            "CSO" | "CME" | "CSS" | "CYX" => return Self::ModifiedAminoAcid(Some(AminoAcid::Cys)),
+            "CSO" | "CME" | "CSS" | "CYX" | "OCS" => return Self::ModifiedAminoAcid(Some(AminoAcid::Cys)),
             "HYP" => return Self::ModifiedAminoAcid(Some(AminoAcid::Pro)),
             "MLY" => return Self::ModifiedAminoAcid(Some(AminoAcid::Lys)),
             "PCA" => return Self::ModifiedAminoAcid(Some(AminoAcid::Glu)),
@@ -505,6 +508,7 @@ pub fn residue_full_name(res_name: &str) -> String {
         "CME" => "S-(2-Hydroxyethyl)-L-cysteine".into(),
         "HYP" => "4-Hydroxyproline".into(),
         "MLY" => "N-Dimethyl-lysine".into(),
+        "OCS" => "Cysteine sulfonic acid".into(),
         "PCA" => "Pyroglutamic acid".into(),
         // Common ligands, cofactors, and antibiotics
         "KEF" => "Cefuroxime".into(),

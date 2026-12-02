@@ -59,7 +59,8 @@ pub fn extract_interface_envelope_meshes(
             continue;
         }
         let chain = &complex.chains[c_idx];
-        let chain_side = (chain.atom_range.0..chain.atom_range.1)
+        let (a_start, a_end) = chain.atom_range(complex);
+        let chain_side = (a_start..a_end)
             .filter_map(|a| atom_sides.get(a as usize).copied())
             .find(|s| s.is_assigned());
         let Some(side) = chain_side else {
