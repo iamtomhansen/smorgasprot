@@ -104,6 +104,14 @@ impl CameraState {
         }
     }
 
+    /// Unit vector pointing toward the viewer in plane-local coordinates (inverse of `rotate` on `+Z`).
+    pub fn view_direction_local(&self) -> Vec3 {
+        let rot = Mat3::from_rotation_z(self.roll)
+            * Mat3::from_rotation_x(self.pitch)
+            * Mat3::from_rotation_y(self.yaw);
+        (rot.transpose() * Vec3::Z).normalize_or(Vec3::Z)
+    }
+
     /// Projects a plane-local point to `(screen position, depth)`; larger depth is nearer.
     pub fn project(&self, local: Vec3, rect: Rect) -> (Pos2, f32) {
         let rel = local - self.origin;

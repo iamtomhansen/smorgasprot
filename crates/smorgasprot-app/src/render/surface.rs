@@ -59,6 +59,7 @@ impl GpuSurfaceRenderer {
                 [0.0, 1.0, 1.0, 1e-5],
                 [1.0, 1.0, 1.0, 0.0],
                 [0.3, 0.5, 0.8, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
             )),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -275,12 +276,15 @@ impl GpuSurfaceRenderer {
         let world_light = Vec3::new(0.3, 0.5, 0.8).normalize();
         let local_light = frame_to_local.transform_vector3(world_light);
         let view_light = camera.rotate(local_light).normalize_or(world_light);
+        let frame_rot = glam::Mat3::from_mat4(frame_to_local);
+        let view_world = (frame_rot.transpose() * camera.view_direction_local()).normalize_or(Vec3::Z);
         let camera_data = pack_camera_uniform(
             vp,
             frame_to_local,
             [clip_z_near, clip_z_far, inv_clip_z_span, peel_z_eps],
             [rect.width(), rect.height(), 1.0 / pixels_per_point, r_clip_z_per_pt],
             [view_light.x, view_light.y, view_light.z, 0.0],
+            [view_world.x, view_world.y, view_world.z, 0.0],
         );
         queue.write_buffer(&self.camera_buf, 0, bytemuck::cast_slice(&camera_data));
 

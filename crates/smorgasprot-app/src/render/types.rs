@@ -193,12 +193,14 @@ pub(super) fn pack_camera_uniform(
     depth_info: [f32; 4],
     viewport: [f32; 4],
     light_view: [f32; 4],
-) -> [f32; 44] {
-    let mut out = [0.0_f32; 44];
+    view_world: [f32; 4],
+) -> [f32; 48] {
+    let mut out = [0.0_f32; 48];
     out[..16].copy_from_slice(&vp.to_cols_array());
     out[16..32].copy_from_slice(&frame.to_cols_array());
     out[32..36].copy_from_slice(&depth_info);
     out[36..40].copy_from_slice(&viewport);
     out[40..44].copy_from_slice(&light_view);
+    out[44..48].copy_from_slice(&view_world);
     out
 }
