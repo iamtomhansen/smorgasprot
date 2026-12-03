@@ -4,7 +4,6 @@ use crate::files::InputFile;
 use crate::state::SurfaceCulling;
 use glam::{Vec2, Vec3};
 use std::sync::Arc;
-use serde::Serialize;
 use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::{AtomIdx, ChainIdx, ChainName, Element, ResidueIdx, Structure};
 use smorgasprot_core::{
@@ -27,7 +26,7 @@ use smorgasprot_core::{
 const LARGE_COMPLEX_ATOM_THRESHOLD: usize = 15_000;
 
 /// Per-chain presentation geometry (alpha carbon trace + display molecular surface).
-#[derive(Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct ChainVisualData {
     /// PDB-style chain ID (e.g. "A", "B")
     pub chain_id: ChainName,
@@ -37,19 +36,16 @@ pub struct ChainVisualData {
     pub atom_count: usize,
     /// Alpha carbon positions in plane-local space.
     pub ca_positions: Vec<[f32; 3]>,
-    /// Global atom index for each alpha carbon in `ca_positions` (render cache, not exported).
-    #[serde(skip)]
+    /// Global atom index for each alpha carbon in `ca_positions`.
     pub ca_atoms: Vec<AtomIdx>,
     /// Presentation-only molecular surface mesh (i.e. not used in core analysis) in plane-local space.
-    #[serde(rename = "surface_mesh")]
     pub draw_surface_mesh: SurfaceMesh,
     /// Precomputed world-space subunit explode displacement (Å at full complex explode).
-    #[serde(skip)]
     pub draw_explode_offset: [f32; 3],
 }
 
 /// User inspectable information about a given atom.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct AtomMeta {
     /// Atom name, e.g. "CA" or "OE1".
     pub atom_name: String,
@@ -99,7 +95,7 @@ impl InterfaceBuildInputs {
 }
 
 /// Precomputed analytical data and presentation meshes for one macromolecular interface partition.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct InterfaceViewData {
     /// Interface partition demarcation rules & atom membership.
     pub partition: InterfacePartition,
@@ -108,18 +104,14 @@ pub struct InterfaceViewData {
     /// 2D interface map (SVD plane, nodes, edges, Voronoi territories).
     pub map: InterfaceMap,
     /// Presentation 3D boundary meshes (envelope, separator sheet, negative space).
-    #[serde(rename = "geometry")]
     pub draw_geometry: InterfaceGeometry,
     /// Analytical sub-solvent void volume (Å³), computed strictly from `AnalysisParams`.
-    #[serde(skip)]
     pub analysis_void_volume_a3: f32,
     /// User-inspectable atom metadata for interfacial atoms (1:1 with `map.nodes`).
     pub atom_meta: Vec<AtomMeta>,
     /// Geodesic-unrolled 2D `(u, v)` rest positions for `draw_geometry.sheet_mesh` vertices.
-    #[serde(skip)]
     pub sheet_flat_uv: Vec<Vec2>,
     /// Half-total buried SASA (`0.5 * Σ ΔSASA`, Å²) for comparison against sheet surface area.
-    #[serde(skip)]
     pub half_buried_sasa_a2: f32,
 }
 
@@ -208,73 +200,54 @@ static NEXT_DATASET_INSTANCE_ID: std::sync::atomic::AtomicU64 = std::sync::atomi
 
 /// The user-facing names and data for a [`Structure`]. All loaded data is identified and
 /// labelled here.
-#[derive(Serialize, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct ViewerDataset {
     /// Unique ID for this dataset.
     pub id: String,
     /// User-facing title for this dataset.
     pub title: String,
     /// The structure file as read at load (contents in memory), so a session can be saved from it.
-    #[serde(skip)]
     pub source: InputFile,
     /// Per-chain geometry (alpha carbon trace + molecular surface).
     pub chains: Vec<ChainVisualData>,
     /// Precomputed interfaces available for inspection (may be empty for a bare complex).
     pub interfaces: Vec<InterfaceViewData>,
     /// Index of the active interface in `interfaces`, or `None` when viewing a bare complex with no active interface.
-    #[serde(skip)]
     pub active_interface: Option<usize>,
     /// Geometric centroid of the complex in world coordinates. Used as the camera origin when no interface is active.
-    #[serde(skip)]
     pub default_origin: [f32; 3],
-    /// Source complex structure (retained in-memory for live recomputation; not exported).
-    #[serde(skip)]
+    /// Source complex structure (retained in-memory for live recomputation).
     pub complex: Option<Arc<Structure>>,
     /// Immutable analytical parameters used to compute scientific maps, stats, and void volumes.
-    #[serde(skip)]
     analysis_params: AnalysisParams,
     /// Unit tessellation preset; decided at construction by `display_defaults_for`, debounced
     /// into `chains[*].draw_surface_mesh` by `recompute_draw_surfaces`/`poll_draw_surface_remesh`.
-    #[serde(skip)]
     pub draw_preset: GeodesicPreset,
     /// Presentation meshing parameters, same debounce as above.
-    #[serde(skip)]
     pub draw_mesh: SurfaceParams,
     /// Presentation parameters for the 2D/3D interface sheet mesh.
-    #[serde(skip)]
     pub draw_interface_mesh: InterfaceMeshParams,
     /// Presentation parameters for probe-accessible cavity detection.
-    #[serde(skip)]
     pub draw_cavities: CavityParams,
     /// Presentation parameters for residue territory contour meshing.
-    #[serde(skip)]
     pub draw_contour: ContourParams,
     /// Face-culling mode; decided at construction by `display_defaults_for`.
-    #[serde(skip)]
     pub culling: SurfaceCulling,
     /// Last presentation tessellation preset baked into `chains[*].draw_surface_mesh`.
-    #[serde(skip)]
     applied_draw_preset: GeodesicPreset,
     /// Last presentation `SurfaceParams` baked into `chains[*].draw_surface_mesh`.
-    #[serde(skip)]
     applied_draw_surface: SurfaceParams,
     /// Pending debounced presentation surface remesh deadline (`egui` time in seconds).
-    #[serde(skip)]
     draw_remesh_due: Option<f64>,
     /// Pending debounced interface sheet remesh deadline (`egui` time in seconds).
-    #[serde(skip)]
     sheet_remesh_due: Option<f64>,
     /// Pending debounced cavity remesh deadline (`egui` time in seconds).
-    #[serde(skip)]
     cavity_remesh_due: Option<f64>,
     /// Pending debounced residue territory contour remesh deadline (`egui` time in seconds).
-    #[serde(skip)]
     contour_remesh_due: Option<f64>,
     /// Unique per-instance key for GPU buffer caching (survives file reloads with the same `id`).
-    #[serde(skip)]
     draw_instance_id: u64,
     /// Monotonic generation bumped whenever presentation chain surfaces are remeshed.
-    #[serde(skip)]
     draw_mesh_gen: u64,
 }
 

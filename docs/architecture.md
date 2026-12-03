@@ -64,7 +64,6 @@ smorgasprot/
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
         ├── fetch.rs              PDB entry IDs, FetchParams, download URLs (RCSB/PDBe/PDBj via ehttp), native mirror + download-folder lookup
         ├── session.rs            Session files (.smorg): capture/encode/decode, presentation settings, per-tab camera view, save (native dialog or browser download); handles SessionAction
-        ├── persistence.rs        config.rs (preferences) — drafted, not yet wired into lib.rs
         ├── clock.rs              Local time of day from the platform (libc / Win32 / JS Date), for console stamps and the automatic theme
         ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
         ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
@@ -73,7 +72,7 @@ smorgasprot/
         ├── style.rs              palette, lenses, sizing
         ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile and IconButton widgets
         ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), about, busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
-        │                         (panels/parameters.rs is drafted but not yet wired into panels.rs)
+        ├── render.rs             wgpu 3D renderer: types, pipelines, targets, buffers, surface (GpuSurfaceRenderer), shaders/*.wgsl
         ├── viewport.rs           Input, picking, right-click menu, scene dispatch; complex_scene, cartography_scene, gizmo, grid, scale_bar, draw_list, plane_space, ball_stick_mesh, cartoon_mesh
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG)
 ```
@@ -187,10 +186,6 @@ analysis on any machine. Sessions carry `format_version` and use `#[serde(defaul
 files keep loading as fields are added; a newer format is refused. Other view state (layers, styling)
 isn't saved yet. A session's `AnalysisParams` can't be edited in the app; Preferences' analysis
 defaults apply only to structures opened afterwards.
-
-**Not yet wired in** — `persistence.rs` and `panels/parameters.rs` are drafted for the rest but
-aren't declared in `lib.rs`/`panels.rs` (no Open Recent, no Parameters window with a Recompute
-button).
 
 | Tier | Contents | Storage |
 | --- | --- | --- |
