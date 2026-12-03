@@ -2,7 +2,7 @@
 //!
 //! ## Summary
 //! Extracts the two-sided molecular skin boundary between `SideA` and `SideB` from per-chain
-//! surface meshes ([`extract_interface_envelope_mesh`]) and quantifies geometric packing via
+//! surface meshes ([`extract_interface_envelope_meshes`]) and quantifies geometric packing via
 //! Lawrence & Colman (1993) shape complementarity ([`compute_shape_complementarity`]).
 //!
 //! ## Considerations
@@ -10,18 +10,14 @@
 //!   the nearest `SideB` surface vertex and scores `S = (n_A · (-n_B)) * exp(-w * d²)`, with
 //!   `w = 0.5 Å⁻²` (Lawrence & Colman, 1993), and vice versa for `SideB → SideA`. `S_c` is the
 //!   median of the combined `S` values (typically `0.64–0.75` for well-packed protein interfaces).
-//! - **Triangle inclusion**: [`extract_interface_envelope_mesh`] includes any chain-surface
-//!   triangle with at least one vertex touching an interfacial atom.
+//! - **Triangle inclusion**: [`extract_interface_envelope_meshes`] includes any chain-surface
+//!   triangle whose nearest atom is interfacial.
 //!
 //! ## References
 //! - Connolly, M. L. (1986). Shape complementarity in protein-protein interfaces.
 //!   https://doi.org/10.1002/bip.360250705
 //! - Lawrence, M. C., Colman, P. M. (1993). Shape complementarity at protein/protein interfaces.
 //!   https://doi.org/10.1006/jmbi.1993.1648
-//! 
-//! ## TODO
-//! - Could split the single envelope mesh into two meshes? That would also eliminate repartitioning
-//! vertices in the shape complementarity function.
 
 use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::AtomNode;
@@ -31,7 +27,7 @@ use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 
 /// Extracts the 3D SideA and SideB interface contact envelope meshes by duplicating in-place
-/// the contact surface triangles from chain surface meshes that touch interfacial atoms.
+/// the triangles from surface meshes that are nearest to interfacial atoms.
 pub fn extract_interface_envelope_meshes(
     chain_meshes: &[SurfaceMesh],
     complex: &Structure,
@@ -55,6 +51,7 @@ pub fn extract_interface_envelope_meshes(
     let atom_sides = partition.atom_sides(complex);
 
     for (c_idx, chain_mesh) in chain_meshes.iter().enumerate() {
+        // 1. Mark interfacial atoms.
         if c_idx >= complex.chains.len() {
             continue;
         }
@@ -74,6 +71,7 @@ pub fn extract_interface_envelope_meshes(
 
         let mut local_remap = vec![u32::MAX; chain_mesh.vertices.len()];
 
+        // 2. Copy triangles with at least 1 interfacial vertex per assigned chain.
         for &[i0, i1, i2] in &chain_mesh.triangles {
             let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
             if u0 >= chain_mesh.vertices.len()

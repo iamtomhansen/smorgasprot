@@ -10,16 +10,26 @@
 //! allows partial flattening by simple linear interpolation of 3D and 2D coordinates.
 //!
 //! ## Considerations
+//! Definitions for "flattening" a 3D interface into a 2D map:
 //! - **Projection plane**: [`compute_shared_tangent_plane`] fits a SASA-weighted 3×3 covariance
-//!   basis (`buried_sasa_a2 + 1.0`) via symmetric Jacobi eigendecomposition, oriented `SideB → SideA`.
-//! - **Coupled relaxation**: `SideA` and `SideB` relax simultaneously in `(u, v)` with intra-side
-//!   metric springs, same-side hard-core repulsion, cross-interface registration springs, residue
-//!   cohesion, and a gentle anchor tether.
-//! - **Determinism**: Exact 2D overlaps are broken with deterministic index-seeded angles; all
-//!   loops iterate in slice order.
+//!   basis (`buried_sasa_a2 + 1.0`) via symmetric Jacobi eigendecomposition, oriented `SideB` → 
+//!   `SideA`.
+//! - **UV mesh**: [`build_interface_sheet_mesh`] builds a curved 3D sheet along the interface,
+//!   whose coordinate system is (u,v), where `u` is the longer PCA axis and `v` is the shorter.
+//!   This is a 3D manifold that can be flattened onto the projection plane.
+//! - **Relaxation**: `SideA` and `SideB` relax simultaneously in `(u, v)` using a series of spring
+//!   functions. These work together to try to preserve important distances and orientations while
+//!   sliding the 3D atoms onto a 2D plane.
+//! 
+//! Flattening is deterministic and reproducible. The quality of the flattening can be assessed via
+//! [`FlatteningStats`] and distortion of the overall interface can be visualized using the
+//! [`MorphedSheet`] type, which provides per-vertex signed strain and aggregate distortion
+//! metrics.
 //!
 //! ## TODO
 //! - Consider a dedicated registration stiffness for cross-interface covalent/disulfide links.
+//! - Provide uv mesh flattened with and without spring relaxation for comparison
+//! - Maybe add a separate stain minimizer for the UV mesh itself, to reduce distortion of the sheet on flattening
 
 use super::contour::{ContourParams, atom_padding_radius_a, compute_territory_contours};
 use super::definition::{InterfacePartition, InterfaceSide};
@@ -27,6 +37,7 @@ use super::model::{
     AtomNode, EdgeKind, InterfaceEdge, InterfaceMap, ProjectionPlane, ResidueTerritory,
 };
 use super::uv_mesh::build_interface_sheet_mesh;
+use crate::geometry::SpatialGrid2D;
 use crate::structure::Structure;
 use crate::isosurface::SurfaceMesh;
 use crate::params::AnalysisParams;
@@ -38,6 +49,7 @@ use std::collections::BinaryHeap;
 
 crate::param_group! {
     /// Coupled 2D spring/repulsion solver that unrolls the interface onto the tangent plane.
+    #[desc = "Parameters for the 2D flattening solver. These are probably better left untouched unless you know what you're doing."]
     pub struct RelaxParams("relax", "2D Map Relaxation") {
         /// Solver iterations.
         iterations: usize = 160, 0..=2000, "Solver iterations", "";
@@ -82,18 +94,27 @@ crate::param_group! {
 /// Diagnostics summarizing the quality of the 3D -> 2D metric unwrapping.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct FlatteningStats {
+    /// Number of atoms on SideA.
     pub side_a_atoms: usize,
+    /// Number of atoms on SideB.
     pub side_b_atoms: usize,
+    /// Number of residue territories on SideA.
     pub side_a_territories: usize,
+    /// Number of residue territories on SideB.
     pub side_b_territories: usize,
+    /// Number of intra-side edges considered when flattening interface.
     pub intra_edges: usize,
+    /// Number of cross-interface contacts considered when flattening interface.
     pub cross_contacts: usize,
+    /// Intra-side 1st-shell edge RMSE at `flatten_t = 0.0` (3D).
     pub edge_rmse_before_a: f32,
     /// Intra-side 1st-shell edge RMSE at `flatten_t = 0.5` (3D bas-relief intermediate).
     pub edge_rmse_halfway_a: f32,
     /// Intra-side 1st-shell edge RMSE at `flatten_t = 1.0` (fully flat 2D map).
     pub edge_rmse_after_a: f32,
+    /// Number of pairs of same-side atoms that overlapped before relaxation.
     pub overlaps_before: usize,
+    /// Number of pairs of same-side atoms that overlapped after relaxation.
     pub overlaps_after: usize,
 }
 
@@ -120,7 +141,7 @@ pub fn build_interface_map(
     //    using geodesic arc-lengths along the sheet (falls back to flat PCA if empty).
     let sheet_mesh =
         build_interface_sheet_mesh(complex, &nodes, &plane, &params.interface_mesh);
-    let initial_uv = project_atoms_onto_manifold(&mut nodes, &plane, &sheet_mesh);
+    let (initial_uv, sheet_flat_uv) = project_atoms_onto_manifold(&mut nodes, &plane, &sheet_mesh);
 
     let edge_rmse_before_a = compute_intra_edge_rmse_2d(&nodes, &edges);
     let overlaps_before = count_same_side_overlaps(&nodes, params.relax.overlap_diagnostic_dist_a);
@@ -142,7 +163,6 @@ pub fn build_interface_map(
     let overlaps_after = count_same_side_overlaps(&nodes, params.relax.overlap_diagnostic_dist_a);
 
     // 5. Compute Voronoi-clipped smooth concave residue territory contours draped onto sheet_mesh
-    let sheet_flat_uv = compute_sheet_flat_uv(&sheet_mesh, &plane);
     let sheet_ref = (!sheet_mesh.vertices.is_empty() && !sheet_mesh.triangles.is_empty())
         .then_some((&sheet_mesh, sheet_flat_uv.as_slice()));
     compute_territory_contours(&mut territories, &nodes, &plane, sheet_ref, &params.contour);
@@ -182,9 +202,12 @@ pub fn build_interface_map(
     Ok((map, stats, sheet_mesh))
 }
 
+/// Min-heap priority-queue entry for Dijkstra's geodesic shortest-path search on `sheet_mesh`.
 #[derive(Copy, Clone, PartialEq)]
 struct GeoState {
+    /// Cumulative 3D geodesic arc-length (Å) from the seed vertex.
     dist: f32,
+    /// Vertex index into `sheet_mesh.vertices`.
     idx: usize,
 }
 
@@ -205,7 +228,7 @@ impl PartialOrd for GeoState {
 
 /// Aggregate strain and surface-area diagnostics for a morphed 3D ↔ 2D interface sheet.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Default)]
-pub struct SheetFlatteningStats {
+pub struct UvFlatteningStats {
     /// Root-mean-square edge-length distortion `sqrt(mean((L_t - L_3d)^2))` (Å).
     pub rms_edge_strain_a: f32,
     /// Mean absolute relative linear strain `mean(|L_t - L_3d| / L_3d)` (dimensionless).
@@ -223,10 +246,12 @@ pub struct SheetFlatteningStats {
 /// Morphed world-space interface sheet at a given `flatten_t`, with per-vertex signed strain.
 #[derive(Clone, Debug, Default)]
 pub struct MorphedSheet {
+    /// The 3D surface mesh morphed toward its flattened resting place.
     pub mesh: SurfaceMesh,
     /// Signed per-vertex relative linear strain (`< 0` compressed, `0` isometric, `> 0` stretched).
     pub vertex_strain: Vec<f32>,
-    pub stats: SheetFlatteningStats,
+    /// Aggregate strain and area diagnostics for the morphed sheet.
+    pub stats: UvFlatteningStats,
 }
 
 /// Computes geodesic-unrolled 2D `(u, v)` rest coordinates for every vertex of `sheet_mesh`
@@ -402,7 +427,7 @@ pub fn morph_sheet_with_strain(
         .collect();
 
     let vertices: Vec<[f32; 3]> = pos_t.iter().map(Vec3::to_array).collect();
-    let stats = SheetFlatteningStats {
+    let stats = UvFlatteningStats {
         rms_edge_strain_a: if edge_count > 0 {
             (edge_err_sq / edge_count as f64).sqrt() as f32
         } else {
@@ -438,7 +463,7 @@ fn project_atoms_onto_manifold(
     nodes: &mut [AtomNode],
     plane: &ProjectionPlane,
     sheet_mesh: &SurfaceMesh,
-) -> Vec<Vec2> {
+) -> (Vec<Vec2>, Vec<[f32; 2]>) {
     let origin = Vec3::from(plane.origin);
     let axis_u = Vec3::from(plane.axis_u);
     let axis_v = Vec3::from(plane.axis_v);
@@ -449,7 +474,7 @@ fn project_atoms_onto_manifold(
     };
 
     if sheet_mesh.vertices.is_empty() || sheet_mesh.triangles.is_empty() {
-        return nodes
+        let initial_uv = nodes
             .iter_mut()
             .map(|node| {
                 let uv = flat_uv(Vec3::from(node.pos_3d));
@@ -458,12 +483,13 @@ fn project_atoms_onto_manifold(
                 uv
             })
             .collect();
+        return (initial_uv, Vec::new());
     }
 
     let vert_pos: Vec<Vec3> = sheet_mesh.vertices.iter().map(|&v| Vec3::from(v)).collect();
     let sheet_uv = compute_sheet_flat_uv(sheet_mesh, plane);
 
-    nodes
+    let initial_uv = nodes
         .iter_mut()
         .map(|node| {
             let pos = Vec3::from(node.pos_3d);
@@ -478,7 +504,8 @@ fn project_atoms_onto_manifold(
             node.pos_uv = node.pos_uv_raw;
             uv
         })
-        .collect()
+        .collect();
+    (initial_uv, sheet_uv)
 }
 
 /// Computes the weighted SVD best-fit projection plane for the interface patch,
@@ -682,11 +709,21 @@ fn relax_interface_uv(
             }
         }
 
-        // 2. Same-side hard-core non-overlap repulsion
+        // 2. Same-side hard-core non-overlap repulsion via SpatialGrid2D
+        let max_d_min = if let Some(radii) = &territory_radii {
+            let max_r = radii.iter().copied().fold(0.0_f32, f32::max);
+            p.min_dist_diff_res_a.max(2.0 * max_r)
+        } else {
+            p.min_dist_same_res_a.max(p.min_dist_diff_res_a)
+        };
+        let mut grid = SpatialGrid2D::new(max_d_min.max(1e-3));
+        for (i, &pi) in pos.iter().enumerate() {
+            grid.insert(i, pi);
+        }
         for i in 0..n {
-            for j in (i + 1)..n {
-                if nodes[i].side != nodes[j].side {
-                    continue;
+            grid.query_radius(pos[i], max_d_min, |j, pj, dist_sq| {
+                if j <= i || nodes[i].side != nodes[j].side {
+                    return;
                 }
                 let d_min = if nodes[i].territory == nodes[j].territory {
                     p.min_dist_same_res_a
@@ -695,9 +732,8 @@ fn relax_interface_uv(
                 } else {
                     p.min_dist_diff_res_a
                 };
-                let delta = pos[j] - pos[i];
-                let dist_sq = delta.length_squared();
                 if dist_sq < d_min * d_min {
+                    let delta = pj - pos[i];
                     let dist = dist_sq.sqrt().max(1e-4);
                     let dir = if dist > 1e-3 {
                         delta / dist
@@ -711,7 +747,7 @@ fn relax_interface_uv(
                     forces[i] -= f;
                     forces[j] += f;
                 }
-            }
+            });
         }
 
         // 3. Residue territory cohesion
@@ -769,7 +805,7 @@ pub fn compute_intra_edge_rmse_2d(nodes: &[AtomNode], edges: &[InterfaceEdge]) -
 }
 
 /// Dynamically computes the intra-side 1st-shell edge length RMSE at any continuous
-/// flattening parameter `flatten_t` $\in [0, 1]$ (e.g. `0.0` = 3D, `0.5` = bas-relief, `1.0` = 2D).
+/// flattening parameter `flatten_t` ∈ [0, 1] (e.g. `0.0` = 3D, `0.5` = bas-relief, `1.0` = 2D).
 pub fn compute_intra_edge_rmse_at_t(
     nodes: &[AtomNode],
     edges: &[InterfaceEdge],

@@ -12,10 +12,10 @@
 //! views were less useful at best, misleading at worst. The buried surface area is an intuitive
 //! choice.
 //! 
-//! Each side's atoms partition the map as a power diagram (`geometry::fit_power_radii`) whose radii
-//! are fitted so every atom's region has its target area, so no atom can swallow a neighbor. A
-//! residue's territory is the smooth union of its atoms' regions and may be several separate
-//! pieces; its area is measured before optional display-only connectors join them
+//! Each side's atoms partition the map as a power diagram ([`crate::geometry::fit_power_radii`])
+//! whose radii are fitted so every atom's region has its target area, so no atom can swallow a
+//! neighbor. A residue's territory is the smooth union of its atoms' regions and may be several
+//! separate pieces; its area is measured before optional display-only connectors join them
 //! ([`route_bridges_for_disconnected`]).
 //! 
 //! ## TODO
@@ -31,8 +31,9 @@ use crate::isosurface::SurfaceMesh;
 use std::f32::consts::PI;
 
 use crate::geometry::{
-    Grid2, Smoothing, SpatialGrid2D, clip_half_plane, fit_power_radii, signed_area, simplify_closed,
-    split_encroached_edges, surface_net_2d,
+    Grid2, Smoothing, SpatialGrid2D, chaikin_smooth, clip_half_plane, fit_power_radii,
+    point_in_loops, signed_area, simplify_closed, split_encroached_edges,
+    triangulate_delaunay_interior, triangulate_outer_loops, surface_net_2d,
 };
 use glam::{Vec2, Vec3};
 use std::cmp::Ordering;
@@ -347,7 +348,8 @@ pub fn compute_territory_contours(
         };
         let drape_sheet = |uv: Vec2| -> [f32; 3] {
             if let Some((sheet_mesh, sheet_uv)) = mesh {
-                drape_uv_onto_sheet(uv, sheet_mesh, sheet_uv, side, plane_normal).to_array()
+                let ref_3d = drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params);
+                drape_uv_onto_sheet(uv, ref_3d, sheet_mesh, sheet_uv, side, plane_normal).to_array()
             } else {
                 drape_atoms(uv)
             }
@@ -402,22 +404,35 @@ pub fn compute_territory_contours(
 
 /// One territory's computed outline, fill mesh and label placement.
 struct TerritoryShape {
+    /// Triangles that compose the territory mesh (three indices into [`mesh_uv`] per triangle, CCW).
     triangles: Vec<[u32; 3]>,
+    /// Contour loops (outer CCW, holes CW) in UV space and draped into 3D.
     contours: Vec<ContourLoop>,
+    /// Territory area on the projection plane (Å²).
     contour_area_a2: f32,
+    /// Mesh vertices in UV space.
     mesh_uv: Vec<[f32; 2]>,
+    /// 3D locations of the mesh vertices draped onto the atomic centers (blend = 0.0).
     mesh_3d_atoms: Vec<[f32; 3]>,
+    /// 3D locations of the mesh vertices draped onto the interface's UV mesh (blend = 1.0).
     mesh_3d_sheet: Vec<[f32; 3]>,
+    /// Pole-of-inaccessibility label center in UV space.
     label_center_uv: [f32; 2],
+    /// Pole-of-inaccessibility label center draped onto the atomic centers (blend = 0.0).
     label_center_3d: [f32; 3],
+    /// Pole-of-inaccessibility label center draped onto the interface's UV mesh (blend = 1.0).
     label_center_3d_sheet: [f32; 3],
+    /// Local UV anchor for the territory, used to keep the contour's UV coordinates stable across
+    /// small changes in the interface mesh.
     local_uv_anchor: [f32; 2],
 }
 
 /// One atom's share of its territory: its fitted disc clipped by the radical axis of every
 /// overlapping atom from another residue.
 struct AtomCell {
+    /// Center of the atom's territory disc (UV space).
     center: Vec2,
+    /// Fitted radius of the atom's territory disc (UV space).
     radius: f32,
     /// Half-planes `(n, offset)` keeping local points with `x · n ≤ offset` (the radical axes, with
     /// no gap). Only those bounding the cell are kept, since each one costs an evaluation per grid
@@ -682,15 +697,18 @@ fn route_bridges_for_disconnected(
     bridges
 }
 
+/// Min-heap priority-queue entry for 2D Dijkstra bridge detour routing in [`detour_path_2d`].
 #[derive(Copy, Clone, PartialEq)]
 struct GridNode {
+    /// Cumulative 2D path length (Å) from the start cell.
     cost: f32,
+    /// Flat cell index into the local 2D detour grid.
     idx: usize,
 }
 impl Eq for GridNode {}
 impl Ord for GridNode {
     fn cmp(&self, other: &Self) -> Ordering {
-        other.cost.total_cmp(&self.cost)
+        other.cost.total_cmp(&self.cost).then_with(|| other.idx.cmp(&self.idx))
     }
 }
 impl PartialOrd for GridNode {
@@ -875,19 +893,22 @@ fn closest_barycentric_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> ([f32; 3], f32)
 }
 
 /// Drapes a 2D `(u, v)` contour vertex directly onto its containing (or nearest) 3D triangle of
-/// `sheet_mesh` using barycentric coordinates, with a small `±0.08 Å` normal offset per side.
-/// Because barycentric interpolation commutes with linear interpolation, the draped contour
-/// stays synchronized with the deforming `uv_mesh` at every `flatten_t ∈ [0, 1]`.
+/// `sheet_mesh` using barycentric coordinates. When `sheet_uv` folds over itself on rough
+/// interfaces, overlapping triangles are disambiguated by proximity to `ref_3d` (the residue's
+/// smooth Gaussian-draped 3D atom relief), preventing spikes across folds.
 fn drape_uv_onto_sheet(
     uv: Vec2,
+    ref_3d: Vec3,
     sheet_mesh: &SurfaceMesh,
     sheet_uv: &[[f32; 2]],
     _side: InterfaceSide,
     _plane_normal: Vec3,
 ) -> Vec3 {
+    const D2_TIE_EPS: f32 = 1e-6;
     let n_verts = sheet_mesh.vertices.len().min(sheet_uv.len());
     let mut best_d2 = f32::INFINITY;
-    let mut best_pos = Vec3::ZERO;
+    let mut best_ref_d2 = f32::INFINITY;
+    let mut best_pos = ref_3d;
 
     for &[i0, i1, i2] in &sheet_mesh.triangles {
         let (u0, u1, u2) = (i0 as usize, i1 as usize, i2 as usize);
@@ -897,16 +918,36 @@ fn drape_uv_onto_sheet(
         let a2 = Vec2::from(sheet_uv[u0]);
         let b2 = Vec2::from(sheet_uv[u1]);
         let c2 = Vec2::from(sheet_uv[u2]);
-        let ([w0, w1, w2], d2) = closest_barycentric_2d(uv, a2, b2, c2);
-        if d2 < best_d2 {
-            best_d2 = d2;
-            let v0 = Vec3::from(sheet_mesh.vertices[u0]);
-            let v1 = Vec3::from(sheet_mesh.vertices[u1]);
-            let v2 = Vec3::from(sheet_mesh.vertices[u2]);
-            best_pos = w0 * v0 + w1 * v1 + w2 * v2;
-            if d2 == 0.0 {
-                break;
+
+        // Fast AABB skip once we already have a containing triangle.
+        if best_d2 <= D2_TIE_EPS {
+            let tri_min = a2.min(b2).min(c2);
+            let tri_max = a2.max(b2).max(c2);
+            if uv.x < tri_min.x - 1e-3
+                || uv.x > tri_max.x + 1e-3
+                || uv.y < tri_min.y - 1e-3
+                || uv.y > tri_max.y + 1e-3
+            {
+                continue;
             }
+        }
+
+        let ([w0, w1, w2], d2) = closest_barycentric_2d(uv, a2, b2, c2);
+        if d2 > best_d2 + D2_TIE_EPS {
+            continue;
+        }
+        let v0 = Vec3::from(sheet_mesh.vertices[u0]);
+        let v1 = Vec3::from(sheet_mesh.vertices[u1]);
+        let v2 = Vec3::from(sheet_mesh.vertices[u2]);
+        let pos = w0 * v0 + w1 * v1 + w2 * v2;
+        let ref_d2 = pos.distance_squared(ref_3d);
+
+        let strictly_closer_2d = d2 + D2_TIE_EPS < best_d2;
+        let tied_2d_closer_3d = (d2 - best_d2).abs() <= D2_TIE_EPS && ref_d2 < best_ref_d2;
+        if strictly_closer_2d || tied_2d_closer_3d {
+            best_d2 = d2;
+            best_ref_d2 = ref_d2;
+            best_pos = pos;
         }
     }
 
@@ -1059,217 +1100,4 @@ pub fn territory_area_fit(territories: &[ResidueTerritory]) -> Option<TerritoryA
 }
 
 
-/// Applies Chaikin's corner-cutting algorithm to smooth a closed polygon `poly`.
-fn chaikin_smooth(poly: &[Vec2]) -> Vec<Vec2> {
-    let n = poly.len();
-    if n < 3 {
-        return poly.to_vec();
-    }
-    let mut out = Vec::with_capacity(n * 2);
-    for i in 0..n {
-        let p0 = poly[i];
-        let p1 = poly[(i + 1) % n];
-        out.push(0.75 * p0 + 0.25 * p1);
-        out.push(0.25 * p0 + 0.75 * p1);
-    }
-    out
-}
 
-/// Ear-clipping triangulation of a simple (non-self-intersecting) polygon, convex or concave.
-fn triangulate_polygon(points: &[Vec2]) -> Vec<[u32; 3]> {
-    let n = points.len();
-    if n < 3 {
-        return Vec::new();
-    }
-
-    // Area's sign gives the polygon's winding; ear-clipping needs it to tell convex corners from reflex ones.
-    let signed_area_x2: f32 =
-        (0..n).map(|i| { let (a, b) = (points[i], points[(i + 1) % n]); a.x * b.y - b.x * a.y }).sum();
-    let ccw = signed_area_x2 > 0.0;
-    let cross = |o: Vec2, a: Vec2, b: Vec2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    let is_convex_corner = |prev: Vec2, cur: Vec2, next: Vec2| {
-        let c = cross(prev, cur, next);
-        if ccw { c > 0.0 } else { c < 0.0 }
-    };
-    let point_in_triangle = |p: Vec2, a: Vec2, b: Vec2, c: Vec2| {
-        let (d1, d2, d3) = (cross(a, b, p), cross(b, c, p), cross(c, a, p));
-        let (has_neg, has_pos) = (d1 < 0.0 || d2 < 0.0 || d3 < 0.0, d1 > 0.0 || d2 > 0.0 || d3 > 0.0);
-        !(has_neg && has_pos)
-    };
-
-    let mut indices: Vec<u32> = (0..n as u32).collect();
-    let mut triangles = Vec::with_capacity(n.saturating_sub(2));
-    // Each successful clip removes one vertex; bail rather than loop forever on degenerate input.
-    let mut remaining_attempts = n * n;
-    while indices.len() > 3 && remaining_attempts > 0 {
-        remaining_attempts -= 1;
-        let m = indices.len();
-        let mut clipped = false;
-        for i in 0..m {
-            let (ip, ic, inx) = (indices[(i + m - 1) % m], indices[i], indices[(i + 1) % m]);
-            let (a, b, c) = (points[ip as usize], points[ic as usize], points[inx as usize]);
-            if !is_convex_corner(a, b, c) {
-                continue;
-            }
-            let is_ear = !indices
-                .iter()
-                .any(|&k| k != ip && k != ic && k != inx && point_in_triangle(points[k as usize], a, b, c));
-            if is_ear {
-                triangles.push([ip, ic, inx]);
-                indices.remove(i);
-                clipped = true;
-                break;
-            }
-        }
-        if !clipped {
-            break;
-        }
-    }
-    if indices.len() == 3 {
-        triangles.push([indices[0], indices[1], indices[2]]);
-    }
-    triangles
-}
-
-/// Even-odd inside test across all loops, so separate pieces count as inside and holes do not.
-fn point_in_loops(p: Vec2, loops: &[Vec<Vec2>]) -> bool {
-    loops.iter().filter(|ring| point_in_polygon(p, ring)).count() % 2 == 1
-}
-
-/// Ear-clips each counter-clockwise loop independently, indexing into all loops concatenated.
-/// Holes are not cut out; this is only the fallback when Delaunay triangulation fails.
-fn triangulate_outer_loops(loops: &[Vec<Vec2>]) -> Vec<[u32; 3]> {
-    let mut triangles = Vec::new();
-    let mut offset = 0u32;
-    for ring in loops {
-        if signed_area(ring) > 0.0 {
-            triangles.extend(triangulate_polygon(ring).into_iter().map(|t| t.map(|i| i + offset)));
-        }
-        offset += ring.len() as u32;
-    }
-    triangles
-}
-
-/// Ray-casting point-in-polygon test in 2D.
-fn point_in_polygon(p: Vec2, poly: &[Vec2]) -> bool {
-    let n = poly.len();
-    if n < 3 {
-        return false;
-    }
-    let mut inside = false;
-    let mut j = n - 1;
-    for i in 0..n {
-        let pi = poly[i];
-        let pj = poly[j];
-        if ((pi.y > p.y) != (pj.y > p.y))
-            && (p.x < (pj.x - pi.x) * (p.y - pi.y) / (pj.y - pi.y) + pi.x)
-        {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-/// Returns true if `p` lies strictly inside the circumcircle of CCW triangle `(a, b, c)`.
-fn in_circumcircle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
-    let (ax, ay) = ((a.x - p.x) as f64, (a.y - p.y) as f64);
-    let (bx, by) = ((b.x - p.x) as f64, (b.y - p.y) as f64);
-    let (cx, cy) = ((c.x - p.x) as f64, (c.y - p.y) as f64);
-    let orient = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-    let det = (ax * ax + ay * ay) * (bx * cy - cx * by)
-        - (bx * bx + by * by) * (ax * cy - cx * ay)
-        + (cx * cx + cy * cy) * (ax * by - bx * ay);
-    if orient >= 0.0 { det > 1e-10 } else { det < -1e-10 }
-}
-
-/// Bowyer–Watson 2D Delaunay triangulation of `points` (every `loops` vertex + interior Steiner
-/// vertices), filtered to triangles whose centroid lies inside `loops`.
-fn triangulate_delaunay_interior(loops: &[Vec<Vec2>], points: &[Vec2]) -> Vec<[u32; 3]> {
-    let n = points.len();
-    if n < 3 || loops.iter().all(|ring| ring.len() < 3) {
-        return Vec::new();
-    }
-
-    let mut min_p = Vec2::splat(f32::INFINITY);
-    let mut max_p = Vec2::splat(f32::NEG_INFINITY);
-    for &p in points {
-        min_p = min_p.min(p);
-        max_p = max_p.max(p);
-    }
-    let span = (max_p.x - min_p.x).max(max_p.y - min_p.y).max(1.0);
-    let mid = 0.5 * (min_p + max_p);
-
-    // Super-triangle containing all points.
-    let mut pts = Vec::with_capacity(n + 3);
-    pts.extend_from_slice(points);
-    let s0 = n;
-    let s1 = n + 1;
-    let s2 = n + 2;
-    pts.push(Vec2::new(mid.x - 20.0 * span, mid.y - span));
-    pts.push(Vec2::new(mid.x, mid.y + 20.0 * span));
-    pts.push(Vec2::new(mid.x + 20.0 * span, mid.y - span));
-
-    let mut tris: Vec<[usize; 3]> = vec![[s0, s1, s2]];
-
-    for p_idx in 0..n {
-        let p = pts[p_idx];
-        let mut bad = Vec::new();
-        for (ti, &[a, b, c]) in tris.iter().enumerate() {
-            if in_circumcircle(p, pts[a], pts[b], pts[c]) {
-                bad.push(ti);
-            }
-        }
-        if bad.is_empty() {
-            continue;
-        }
-
-        // Collect boundary edges of the polygonal hole (edges belonging to only 1 bad triangle).
-        let mut edges: Vec<(usize, usize)> = Vec::with_capacity(bad.len() * 3);
-        for &ti in &bad {
-            let [a, b, c] = tris[ti];
-            edges.push((a, b));
-            edges.push((b, c));
-            edges.push((c, a));
-        }
-
-        let mut poly_edges = Vec::new();
-        for (ei, &(u, v)) in edges.iter().enumerate() {
-            let shared = edges
-                .iter()
-                .enumerate()
-                .any(|(ej, &(a, b))| ej != ei && ((a == u && b == v) || (a == v && b == u)));
-            if !shared {
-                poly_edges.push((u, v));
-            }
-        }
-
-        // Remove bad triangles (in reverse index order).
-        for &ti in bad.iter().rev() {
-            tris.swap_remove(ti);
-        }
-
-        for (u, v) in poly_edges {
-            tris.push([u, v, p_idx]);
-        }
-    }
-
-    // Drop super-triangle vertices and keep only triangles inside the outline.
-    let mut out = Vec::with_capacity(tris.len());
-    for [a, b, c] in tris {
-        if a >= n || b >= n || c >= n {
-            continue;
-        }
-        let centroid = (pts[a] + pts[b] + pts[c]) / 3.0;
-        if point_in_loops(centroid, loops) {
-            // Ensure CCW winding.
-            let cross = (pts[b] - pts[a]).perp_dot(pts[c] - pts[a]);
-            if cross >= 0.0 {
-                out.push([a as u32, b as u32, c as u32]);
-            } else {
-                out.push([a as u32, c as u32, b as u32]);
-            }
-        }
-    }
-    out
-}

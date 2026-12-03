@@ -6,12 +6,14 @@
 //! within `void_max_gap_a`.
 //!
 //! ## Considerations
-//! - **Visualization vs. analysis**: Unlike [`crate::interface::cavities`], this mesh does not
-//!   enforce a probe radius, solvent-connectivity partitioning, or local sub-voxel refinement.
-//!   Use `cavities::build_interface_cavities` for quantitative cavity/channel metrics.
-//! - **Dual-SDF field**: Evaluates
-//!   `ψ(p) = max(-min(φ_A(p), φ_B(p)), max(φ_A(p), φ_B(p)) - gap_cutoff)`, where `ψ(p) < 0`
-//!   marks empty space outside both smoothed atomic skins yet inside the contact corridor.
+//! **This is for visualization**: Unlike [`super::cavities`], this mesh does not enforce a probe
+//! radius, solvent-connectivity partitioning, or local sub-voxel refinement. The [`SurfaceMesh`]
+//! can be used for numerical analysis, but only for context.
+//! Use [`super::cavities::build_interface_cavities`] for chemically valid cavity/channel metrics.
+//! 
+//! **Dual-SDF field**: Evaluates
+//! `ψ(p) = max(-min(φ_A(p), φ_B(p)), max(φ_A(p), φ_B(p)) - gap_cutoff)`, where `ψ(p) < 0`
+//! marks empty space outside both smoothed atomic skins yet inside the contact corridor.
 //!
 //! ## References
 //! - Halperin, I., Ma, B., Wolfson, H., Nussinov, R. (2002). Principles of docking: an overview
@@ -28,7 +30,8 @@ use crate::structure::{Structure, AtomIdx};
 use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 
-/// Quadratic polynomial smooth-minimum of two signed distances `a` and `b` with blending radius `k`.
+/// Quadratic polynomial smooth-minimum of two signed distances `a` and `b` with blending radius
+/// `k`.
 #[inline]
 fn smin_poly(a: f32, b: f32, k: f32) -> f32 {
     if k <= 1e-5 {
@@ -89,8 +92,8 @@ pub fn build_interface_negative_mesh(
     let stride_x = ny * nz;
     let total_pts = nx * ny * nz;
 
-    let mut phi_a = vec![10.0_f32; total_pts];
-    let mut phi_b = vec![10.0_f32; total_pts];
+    let mut phi_a = vec![f32::INFINITY; total_pts];
+    let mut phi_b = vec![f32::INFINITY; total_pts];
     let mut nearest_atom_grid = vec![nodes[0].global_atom; total_pts];
     let mut best_dist_grid = vec![f32::INFINITY; total_pts];
 
@@ -120,7 +123,11 @@ pub fn build_interface_negative_mesh(
                         }
                         let d_surf = d2.sqrt() - r_i;
                         let g_idx = base_idx + iz;
-                        phi[g_idx] = smin_poly(phi[g_idx], d_surf, p.void_smooth_k_a);
+                        phi[g_idx] = if phi[g_idx].is_infinite() {
+                            d_surf
+                        } else {
+                            smin_poly(phi[g_idx], d_surf, p.void_smooth_k_a)
+                        };
                         let abs_d = d_surf.abs();
                         if abs_d < best_dist_grid[g_idx] {
                             best_dist_grid[g_idx] = abs_d;
@@ -136,7 +143,7 @@ pub fn build_interface_negative_mesh(
     splat_atoms(&side_b_atoms, &mut phi_b);
 
     // 3. Evaluate psi(p) = max(-min(phi_a, phi_b), max(phi_a, phi_b) - gap_cutoff) and extract mesh.
-    let mut psi = vec![10.0_f32; total_pts];
+    let mut psi = vec![f32::INFINITY; total_pts];
     for g in 0..total_pts {
         let da = phi_a[g];
         let db = phi_b[g];
