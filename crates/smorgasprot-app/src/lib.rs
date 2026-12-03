@@ -1,4 +1,4 @@
-//! Smorgasprot GUI: interactive 2D/3D protein interface cartography on egui (native and wasm).
+//! SmörgåsProt GUI: interactive 2D/3D protein interface cartography on egui (native and wasm).
 //! Layering, low to high: `camera`, `console`, `state` → `dataset` → `workspace`, `render`, `action` → `style` → `panels`, `viewport` → `app`.
 
 pub mod action;

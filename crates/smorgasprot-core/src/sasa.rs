@@ -19,8 +19,6 @@
 //!   cross-interface distance to be computed in a single pass.
 //!
 //! ## References
-//! - Lee, B., Richards, F. M. (1971). The interpretation of protein structures: estimation of
-//!   static accessibility. https://doi.org/10.1016/0022-2836(71)90324-X
 //! - Shrake, A., Rupley, J. A. (1973). Environment and exposure to solvent of protein atoms.
 //!   Lysozyme and insulin. https://doi.org/10.1016/0022-2836(73)90011-9
 //! - González, Á. (2010). Measurement of areas on a sphere using Fibonacci and latitude–longitude

@@ -1,0 +1,16 @@
+# References
+[1] S. Alvarez, “A cartography of the van der Waals territories,” Dalton Trans., vol. 42, no. 24, p. 8617, 2013, doi: 10.1039/c3dt50599e.
+[2] J. Kyte and R. F. Doolittle, “A simple method for displaying the hydropathic character of a protein,” Journal of Molecular Biology, vol. 157, no. 1, pp. 105–132, May 1982, doi: 10.1016/0022-2836(82)90515-0.
+[3] M. T. N. Petersen, P. H. Jonson, and S. B. Petersen, “Amino acid neighbours and detailed conformational analysis of cysteines in proteins,” Protein Engineering, Design and Selection, vol. 12, no. 7, pp. 535–548, Jul. 1999, doi: 10.1093/protein/12.7.535.
+[4] S. F. F. Gibson, “Constrained elastic surface nets: Generating smooth surfaces from binary segmented data,” in Medical Image Computing and Computer-Assisted Intervention — MICCAI’98, vol. 1496, W. M. Wells, A. Colchester, and S. Delp, Eds., in Lecture Notes in Computer Science, vol. 1496. , Berlin, Heidelberg: Springer Berlin Heidelberg, 1998, pp. 888–898. doi: 10.1007/BFb0056277.
+[5] W. Kabsch and C. Sander, “Dictionary of protein secondary structure: Pattern recognition of hydrogen‐bonded and geometrical features,” Biopolymers, vol. 22, no. 12, pp. 2577–2637, Dec. 1983, doi: 10.1002/bip.360221211.
+[6] A. Shrake and J. A. Rupley, “Environment and exposure to solvent of protein atoms. Lysozyme and insulin,” Journal of Molecular Biology, vol. 79, no. 2, pp. 351–371, Sep. 1973, doi: 10.1016/0022-2836(73)90011-9.
+[7] E. N. Baker and R. E. Hubbard, “Hydrogen bonding in globular proteins,” Progress in Biophysics and Molecular Biology, vol. 44, no. 2, pp. 97–179, 1984, doi: 10.1016/0079-6107(84)90007-5.
+[8] Á. González, “Measurement of Areas on a Sphere Using Fibonacci and Latitude–Longitude Lattices,” Math Geosci, vol. 42, no. 1, pp. 49–64, Jan. 2010, doi: 10.1007/s11004-009-9257-x.
+[9] “PDB-REDO/dssp: Application to assign secondary structure to proteins.” Accessed: Dec. 03, 2026. [Online]. Available: https://github.com/PDB-REDO/dssp/
+[10] I. K. McDonald and J. M. Thornton, “Satisfying Hydrogen Bonding Potential in Proteins,” Journal of Molecular Biology, vol. 238, no. 5, pp. 777–793, May 1994, doi: 10.1006/jmbi.1994.1334.
+[11] M. C. Lawrence and P. M. Colman, “Shape Complementarity at Protein/Protein Interfaces,” Journal of Molecular Biology, vol. 234, no. 4, pp. 946–950, Dec. 1993, doi: 10.1006/jmbi.1993.1648.
+[12] M. L. Connolly, “Shape complementarity at the hemoglobin α1 β1 subunit interface,” Biopolymers, vol. 25, no. 7, pp. 1229–1247, Jul. 1986, doi: 10.1002/bip.360250705.
+[13] D. Hanahan, “Studies on transformation of Escherichia coli with plasmids,” Journal of Molecular Biology, vol. 166, no. 4, pp. 557–580, Jun. 1983, doi: 10.1016/S0022-2836(83)80284-8.
+[14] J. D. Westbrook, C. Shao, Z. Feng, M. Zhuravleva, S. Velankar, and J. Young, “The chemical component dictionary: complete descriptions of constituent molecules in experimentally determined 3D macromolecules in the Protein Data Bank,” Bioinformatics, vol. 31, no. 8, pp. 1274–1278, Apr. 2015, doi: 10.1093/bioinformatics/btu789.
+[15] J. M. Word et al., “Visualizing and quantifying molecular goodness-of-fit: small-probe contact dots with explicit hydrogen atoms 1 1Edited by J. Thornton,” Journal of Molecular Biology, vol. 285, no. 4, pp. 1711–1733, Jan. 1999, doi: 10.1006/jmbi.1998.2400.

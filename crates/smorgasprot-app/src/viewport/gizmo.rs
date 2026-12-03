@@ -23,6 +23,7 @@ const CAP_RADIUS_NEG: f32 = 6.0;
 
 /// One projected axis cap.
 struct Cap {
+    /// The axis this belongs to.
     axis: ViewAxis,
     pos: Pos2,
     depth: f32,
