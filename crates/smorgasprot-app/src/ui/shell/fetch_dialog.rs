@@ -1,7 +1,7 @@
 //! Fetch from PDB dialog: type IDs, then submit a `LoadAction::FetchPdb`.
 
 use crate::action::{Action, LoadAction};
-use crate::fetch::parse_pdb_ids;
+use crate::platform::fetch::parse_pdb_ids;
 use crate::state::UiState;
 use egui::{Align2, Context, Key, TextEdit, Vec2};
 

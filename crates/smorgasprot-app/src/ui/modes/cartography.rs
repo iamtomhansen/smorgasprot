@@ -1,25 +1,100 @@
-//! Cartography ("Sandwich") tab controls: flatten and butterfly morphs, quick presets, layer
-//! customization popovers, and group visibility.
+//! Cartography ("2. Sandwich") workspace mode: flatten/butterfly controls, 2D/3D morphing canvas,
+//! and strain/selection/legend inspector.
 
-use super::widgets::{
-    EDGE_WIDTH_RANGE, RADIUS_RANGE, UNIT_RANGE, bare_slider, choice_combo, choice_combo_short, color_channel_control,
-    named_popover, param_group_controls, popover_header, presentation_popover, scalar_channel_control, section, slider,
-    tween_presets, tween_slider,
-};
 use crate::dataset::ViewerDataset;
+use crate::render::GpuSurfaceRenderer;
 use crate::state::{
     AtomLayerStyle, AtomSizeMode, ChannelPreset, ColorLens, EdgeColorLens, EdgeLayerStyle,
-    EdgeWidthLens, LabelBuilder, LabelColorLens, NodeStrokeColorLens, PresentationCaps, RibbonStyle, SheetColorMode,
-    TerritoryColorLens, TerritoryLayerStyle, TerritoryStrokeLens, Tween, UiState,
+    EdgeWidthLens, LabelBuilder, LabelColorLens, NodeStrokeColorLens, PresentationCaps,
+    RenderingSettings, RibbonStyle, SheetColorMode, TerritoryColorLens, TerritoryLayerStyle,
+    TerritoryStrokeLens, Tween, UiState,
 };
+use crate::ui::kit::widgets::{
+    EDGE_WIDTH_RANGE, RADIUS_RANGE, UNIT_RANGE, bare_slider, choice_combo, choice_combo_short,
+    color_channel_control, legend_swatch, named_popover, param_group_controls, popover_header,
+    presentation_popover, scalar_channel_control, section, slider, tween_presets, tween_slider,
+};
+use crate::ui::kit::{cards, legend};
+use crate::viewport;
 use egui::{Align, ComboBox, Grid, Layout, RichText, Ui};
 use smorgasprot_core::InterfaceSide;
+
+pub const TAB_LABEL: &str = "2. Sandwich (2D/3D Cartography)";
 
 /// Debounce delay (s) for live residue territory contour remeshing.
 const CONTOUR_REMESH_DEBOUNCE_S: f64 = 0.2;
 
-/// Renders the Sandwich (Cartography) tab's side panel.
-pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
+/// Central 2D/3D morphing viewport for the Cartography workspace.
+pub fn central_view(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu: Option<&mut GpuSurfaceRenderer>,
+) {
+    viewport::show_cartography(ui, ds, state, rendering, gpu);
+}
+
+/// Right-hand inspector for the Cartography workspace: selection cards, sheet strain, and legend.
+pub fn right_panel(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
+    ui.heading("Inspector & Diagnostics");
+    ui.add_space(4.0);
+    cards::show_selection_and_diagnostics(ui, ds, state, state.cartography.bfactor_mode);
+
+    let s = &state.cartography;
+    if let Some(iface) = ds.active_interface()
+        && !iface.draw_geometry.sheet_mesh.vertices.is_empty()
+    {
+        section(ui, "Interface Sheet Strain", |ui| {
+            let morphed = smorgasprot_core::interface::projection2d::morph_sheet_with_strain(
+                &iface.draw_geometry.sheet_mesh,
+                &iface.sheet_flat_uv,
+                &iface.map.plane,
+                s.flatten.value,
+                iface.half_buried_sasa_a2,
+            );
+            let st = morphed.stats;
+            let sasa_ratio = if st.buried_sasa_a2 > 1e-3 {
+                100.0 * st.area_3d_a2 / st.buried_sasa_a2
+            } else {
+                0.0
+            };
+            ui.label(format!("Edge RMSE: {:.2} Å", st.rms_edge_strain_a));
+            ui.label(format!(
+                "Mean / Max strain: {:.1}% / {:.1}%",
+                st.mean_abs_strain * 100.0,
+                st.max_abs_strain * 100.0
+            ));
+            ui.label(format!("Sheet area (3D → now): {:.0} → {:.0} Å²", st.area_3d_a2, st.area_current_a2));
+            ui.label(format!("Buried SASA (½Δ): {:.0} Å² (sheet = {:.0}%)", st.buried_sasa_a2, sasa_ratio));
+        });
+    }
+
+    section(ui, "Legend", |ui| {
+        legend::render_lens_legend(
+            ui,
+            ds,
+            None,
+            s.atoms.fill.lens,
+            s.atoms.fill.fixed,
+            s.bfactor_mode,
+            &state.palette.thresholds,
+            &state.palette,
+        );
+        if s.sheet.visible {
+            ui.separator();
+            ui.label(RichText::new("Interface sheet").strong());
+            if s.sheet_color == SheetColorMode::Fixed {
+                legend_swatch(ui, s.sheet_fixed_color, "Fixed sheet color");
+            } else {
+                ui.label(RichText::new(s.sheet_color.legend_text()).small().weak());
+            }
+        }
+    });
+}
+
+/// Left-hand controls panel for the Cartography ("Sandwich") workspace.
+pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
     ui.heading("Sandwich cartography");
     ui.add_space(4.0);
     let side_a_color = state.palette.sides.side_light(InterfaceSide::SideA);

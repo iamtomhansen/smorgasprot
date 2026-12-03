@@ -1,30 +1,41 @@
-//! Central 3D canvas: camera input, picking, and dispatch to the active tab's scene.
-//! Scenes are pure painters; only this module mutates camera and selection state.
+//! Reusable 3D viewport canvas: orbit camera input, orientation gizmo, right-click menu,
+//! and scene dispatch. Individual workspace modes call [`show_slice`], [`show_cartography`],
+//! or [`show_garnish`] from their `central_view` slot; this module does not branch on `WorkspaceTab`.
 
-mod ball_stick_mesh;
 mod cartography_scene;
-mod cartoon_mesh;
-mod complex_scene;
 mod draw_list;
 mod gizmo;
 mod grid;
 mod plane_space;
 mod scale_bar;
+mod scene_common;
+mod slice_scene;
 
 use crate::dataset::ViewerDataset;
 use crate::render::GpuSurfaceRenderer;
-use crate::state::{RenderingSettings, UiState, WorkspaceTab};
+use crate::state::{RenderingSettings, UiState};
 use cartography_scene::Pick;
-use egui::{CursorIcon, PointerButton, Sense, Ui};
+use egui::{CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Sense, Ui};
 
-/// Allocates the remaining space in `ui` and renders the active tab's scene.
-/// `gpu_surfaces` is `None` on the CPU-only fallback path (see `GpuSurfaceRenderer::new`).
-pub fn show(
+struct CanvasFrame<'a> {
+    rect: Rect,
+    response: Response,
+    painter: Painter,
+    pointer: Option<Pos2>,
+    over_gizmo: bool,
+    gizmo_cap: Option<crate::camera::ViewAxis>,
+    over_roll_ring: bool,
+    show_gizmo: bool,
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+/// Shared 3D canvas scaffold: allocates space, fills backdrop, handles gizmo & camera input,
+/// invokes `paint_scene`, then paints the gizmo, hover cursor, and right-click menu.
+fn run_canvas(
     ui: &mut Ui,
-    ds: &ViewerDataset,
     state: &mut UiState,
-    rendering: &RenderingSettings,
-    gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
+    flat_pan: bool,
+    paint_scene: impl FnOnce(&CanvasFrame<'_>, &mut UiState),
 ) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -32,13 +43,13 @@ pub fn show(
 
     // A hidden gizmo takes no input either.
     let show_gizmo = state.view_params.overlays.show_orientation;
-    let pointer = response.hover_pos().filter(|_| show_gizmo);
-    let over_gizmo = pointer.is_some_and(|p| gizmo::contains(rect, p));
-    let over_roll_ring = pointer.is_some_and(|p| gizmo::is_over_roll_ring(rect, p));
-    let gizmo_cap = pointer.and_then(|p| gizmo::hit_test(rect, state.active_camera(), p));
+    let gizmo_pointer = response.hover_pos().filter(|_| show_gizmo);
+    let over_gizmo = gizmo_pointer.is_some_and(|p| gizmo::contains(rect, p));
+    let over_roll_ring = gizmo_pointer.is_some_and(|p| gizmo::is_over_roll_ring(rect, p));
+    let gizmo_cap = gizmo_pointer.and_then(|p| gizmo::hit_test(rect, state.active_camera(), p));
     let pointer = response.hover_pos();
 
-    // Gizmo roll ring or caps take precedence over main orbit navigation
+    // Gizmo roll ring or caps take precedence over main orbit navigation.
     if response.dragged_by(PointerButton::Primary) && over_roll_ring {
         if let Some(p) = pointer {
             gizmo::handle_roll_drag(rect, state.active_camera_mut(), p, response.drag_delta());
@@ -50,58 +61,110 @@ pub fn show(
     {
         state.active_camera_mut().snap_to(axis);
     } else {
-        let flat = state.active_tab == WorkspaceTab::Cartography
-            && state.cartography.flatten.value > state.view_params.navigation.flat_pan_threshold;
         let nav = state.view_params.navigation.clone();
-        state.active_camera_mut().handle_input(ui, &response, flat, &nav);
+        state.active_camera_mut().handle_input(ui, &response, flat_pan, &nav);
     }
 
-    match state.active_tab {
-        WorkspaceTab::Slice => {
-            state.selection.clear_hover();
-            complex_scene::paint(&painter, rect, ds, state, rendering, gpu_surfaces);
-        }
-        WorkspaceTab::Cartography => {
-            let nodes = cartography_scene::project_nodes(ds, rect, &state.cartography);
+    let frame = CanvasFrame {
+        rect,
+        response,
+        painter,
+        pointer,
+        over_gizmo,
+        gizmo_cap,
+        over_roll_ring,
+        show_gizmo,
+        _marker: std::marker::PhantomData,
+    };
+    paint_scene(&frame, state);
 
-            // What the pointer is over is what a click would select, so hover previews it. Picking
-            // is skipped over the gizmo so caps stay clickable.
-            let picked = pointer
-                .filter(|_| !over_gizmo)
-                .map_or(Pick::Background, |p| cartography_scene::pick(&painter, rect, ds, state, &nodes, p));
-            let targets = picked.targets(ds);
-            let sel = &mut state.selection;
-            (sel.hovered_atom, sel.hovered_residue, sel.hovered_edge) = targets;
-
-            // Clicking an atom selects it and its residue (globally across workspaces), an edge its
-            // contact, a territory its residue; clicking empty space clears the selection.
-            if response.clicked() && !over_gizmo {
-                (sel.selected_atom, sel.selected_residue, sel.selected_edge) = targets;
-            }
-            cartography_scene::paint(&painter, rect, ds, state, rendering, &nodes, gpu_surfaces);
-        }
-        WorkspaceTab::Garnish => {
-            state.selection.clear_hover();
-            complex_scene::paint_garnish(&painter, rect, ds, state, rendering, gpu_surfaces);
-        }
+    if frame.show_gizmo {
+        gizmo::paint(
+            &frame.painter,
+            frame.rect,
+            state.active_camera(),
+            frame.gizmo_cap,
+            frame.over_roll_ring,
+            &state.palette.gizmo,
+            &state.palette.chrome,
+        );
     }
 
-    if show_gizmo {
-        gizmo::paint(&painter, rect, state.active_camera(), gizmo_cap, over_roll_ring, &state.palette.gizmo, &state.palette.chrome);
-    }
-    // Right-click without dragging (right-drag pans).
-    response.context_menu(|ui| context_menu(ui, state));
-    if gizmo_cap.is_some() {
+    if frame.gizmo_cap.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    } else if over_roll_ring {
+    } else if frame.over_roll_ring {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
+
+    frame.response.context_menu(|ui| context_menu(ui, state));
 }
 
-/// The viewport's right-click menu: overlay toggles. Picking structure components will join it.
+/// Renders the 3D Slice ("1. Slice") scene in the central canvas.
+pub fn show_slice(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
+) {
+    run_canvas(ui, state, false, |frame, state| {
+        state.selection.clear_hover();
+        slice_scene::paint(&frame.painter, frame.rect, ds, state, rendering, gpu_surfaces);
+    });
+}
+
+/// Renders the 2D/3D Cartography ("2. Sandwich") scene with hover & click picking.
+pub fn show_cartography(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
+) {
+    let flat_pan = state.cartography.flatten.value > state.view_params.navigation.flat_pan_threshold;
+    run_canvas(ui, state, flat_pan, |frame, state| {
+        let nodes = cartography_scene::project_nodes(ds, frame.rect, &state.cartography);
+        // Update hover before painting so the outline shows on the same frame; picking
+        // is skipped over the gizmo so caps stay clickable.
+        let hover = frame
+            .pointer
+            .filter(|_| !frame.over_gizmo)
+            .map_or(Pick::Background, |p| {
+                cartography_scene::pick(&frame.painter, frame.rect, ds, state, &nodes, p)
+            });
+        let (ha, hr, he) = hover.targets(ds);
+        state.selection.hovered_atom = ha;
+        state.selection.hovered_residue = hr;
+        state.selection.hovered_edge = he;
+
+        cartography_scene::paint(&frame.painter, frame.rect, ds, state, rendering, &nodes, gpu_surfaces);
+
+        if frame.response.clicked() && !frame.over_gizmo {
+            let (sa, sr, se) = hover.targets(ds);
+            state.selection.selected_atom = sa;
+            state.selection.selected_residue = sr;
+            state.selection.selected_edge = se;
+        }
+    });
+}
+
+/// Renders the 3D Garnish ("3. Garnish") presentation studio scene in the central canvas.
+pub fn show_garnish(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
+) {
+    run_canvas(ui, state, false, |frame, state| {
+        state.selection.clear_hover();
+        slice_scene::paint_garnish(&frame.painter, frame.rect, ds, state, rendering, gpu_surfaces);
+    });
+}
+
 fn context_menu(ui: &mut Ui, state: &mut UiState) {
     let view = &mut state.view_params;
     ui.checkbox(&mut view.grid.show, "Show grid");
-    ui.checkbox(&mut view.overlays.show_orientation, "Show orientation");
+    ui.checkbox(&mut view.overlays.show_orientation, "Show orientation gizmo");
     ui.checkbox(&mut view.overlays.show_scale_bar, "Show scale bar");
 }

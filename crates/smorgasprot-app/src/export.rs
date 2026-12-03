@@ -81,7 +81,7 @@ impl Exporter {
     #[cfg(not(target_arch = "wasm32"))]
     fn start_png(&mut self, ctx: &egui::Context, workspace: &Workspace, transparent: bool, _console: &mut Console) {
         let default_name = workspace.active().map_or_else(|| "viewport.png".to_owned(), |ds| format!("{}.png", ds.id));
-        if let Some(path) = crate::files::dialogs::pick_png_save(&default_name) {
+        if let Some(path) = crate::platform::files::dialogs::pick_png_save(&default_name) {
             if !transparent {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             }

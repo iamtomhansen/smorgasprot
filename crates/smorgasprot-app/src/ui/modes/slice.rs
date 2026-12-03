@@ -1,24 +1,69 @@
-//! Complex tab controls: group names, color palette, 3D representations with customization popovers, and explode separation.
+//! Slice workspace mode ("1. Slice"): interface slicing controls, 3D complex/interface canvas,
+//! and selection/diagnostics/legend inspector.
 
 mod interface_builder;
 
-use super::widgets::{
-    UNIT_RANGE, max_text_width, param_group_controls, presentation_popover, row_height, section, slider,
-    sphere_popovers, tween_presets, tween_slider,
-};
-use crate::dataset::ViewerDataset;
-use crate::state::{BoundaryLayerStyle, PresentationCaps, UiState};
-use crate::style::InterfaceSidePalette;
-use egui::{Color32, RichText, ScrollArea, Ui};
 use crate::action::Action;
-use crate::dataset::InterfaceTarget;
+use crate::dataset::{InterfaceTarget, ViewerDataset};
+use crate::render::GpuSurfaceRenderer;
+use crate::state::{BoundaryLayerStyle, PresentationCaps, RenderingSettings, UiState};
+use crate::style::InterfaceSidePalette;
+use crate::ui::kit::widgets::{
+    UNIT_RANGE, max_text_width, param_group_controls, presentation_popover, row_height, section,
+    slider, sphere_popovers, tween_presets, tween_slider,
+};
+use crate::ui::kit::{cards, legend};
+use crate::viewport;
+use egui::{Color32, RichText, ScrollArea, Ui};
 use interface_builder::{InterfaceDraft, builder_popover};
 use smorgasprot_core::InterfaceSide;
 
+pub const TAB_LABEL: &str = "1. Slice (Interfaces)";
+
 const INTERFACE_MESH_REMESH_DEBOUNCE_S: f64 = 0.2;
 
-/// Renders the Slice tab's side panel.
-pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &mut Vec<Action>) {
+/// Central 3D viewport for the Slice workspace.
+pub fn central_view(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu: Option<&mut GpuSurfaceRenderer>,
+) {
+    viewport::show_slice(ui, ds, state, rendering, gpu);
+}
+
+/// Right-hand inspector for the Slice workspace: selection cards, diagnostics, and active legend.
+pub fn right_panel(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
+    ui.heading("Inspector & Diagnostics");
+    ui.add_space(4.0);
+    cards::show_selection_and_diagnostics(ui, ds, state, state.garnish.bfactor_mode);
+
+    let cx = &state.slice;
+    let g = &state.garnish;
+    let pal = &state.palette;
+    section(ui, "Active Legend", |ui| {
+        let mut any = legend::render_representation_legends(
+            ui,
+            ds,
+            g,
+            pal,
+            cx.show_surface,
+            cx.show_ribbon,
+            cx.show_cartoon,
+            cx.show_ball_stick,
+            cx.show_spheres,
+            "Complex spheres",
+        );
+        any |= legend::render_interface_legend(ui, ds, cx, g.bfactor_mode, &pal.thresholds, pal);
+        if !any {
+            ui.weak("Enable a representation to see its legend.");
+        }
+    });
+}
+
+/// Left-hand controls panel for the Slice workspace.
+pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, actions: &mut Vec<Action>) {
     ui.heading("Interface slicing");
     ui.add_space(4.0);
 

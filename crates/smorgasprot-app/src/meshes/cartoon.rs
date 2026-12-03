@@ -576,6 +576,87 @@ fn sweep_rectangular_ribbon(
     push_cap(last.pos, 0.5 * last.width.max(0.04), 0.5 * last.thickness.max(0.04), tangents[n - 1], last.up, last.color, false, verts, norms, tris, cols);
 }
 
+/// Builds a closed, parallel-transported N-sided prism mesh with per-residue radius and vertex color.
+pub fn build_cartoon_prism_mesh(samples: &[([f32; 3], f32, Color32)], sides: usize) -> (SurfaceMesh, Vec<Color32>) {
+    let n = samples.len();
+    if n < 2 || sides < 3 {
+        return (SurfaceMesh::default(), Vec::new());
+    }
+    let pts: Vec<Vec3> = samples.iter().map(|&(p, _, _)| Vec3::from(p)).collect();
+    let mut vertices = Vec::with_capacity(n * sides + 2);
+    let mut normals = Vec::with_capacity(n * sides + 2);
+    let mut colors = Vec::with_capacity(n * sides + 2);
+    let mut triangles = Vec::with_capacity((n - 1) * sides * 2 + sides * 2);
+
+    let mut tangents = Vec::with_capacity(n);
+    for i in 0..n {
+        let raw = if i == 0 {
+            pts[1] - pts[0]
+        } else if i + 1 == n {
+            pts[n - 1] - pts[n - 2]
+        } else {
+            pts[i + 1] - pts[i - 1]
+        };
+        let t = raw.normalize_or_zero();
+        tangents.push(if t.length_squared() > 0.5 { t } else { tangents.last().copied().unwrap_or(Vec3::Z) });
+    }
+
+    let mut u = tangents[0].any_orthogonal_vector();
+    for (i, ((&p, &t), &(_, radius_a, col))) in pts.iter().zip(&tangents).zip(samples).enumerate() {
+        if i > 0 {
+            let proj = u - t * u.dot(t);
+            u = if proj.length_squared() > 1e-6 {
+                proj.normalize()
+            } else {
+                t.any_orthogonal_vector()
+            };
+        }
+        let v = t.cross(u);
+        let r = radius_a.max(0.05);
+        for s in 0..sides {
+            let angle = (s as f32 / sides as f32) * std::f32::consts::TAU;
+            let (sa, ca) = angle.sin_cos();
+            let dir = (u * ca + v * sa).normalize();
+            vertices.push((p + dir * r).into());
+            normals.push(dir.into());
+            colors.push(col);
+        }
+    }
+
+    for i in 0..(n - 1) {
+        let r0 = (i * sides) as u32;
+        let r1 = ((i + 1) * sides) as u32;
+        for s in 0..sides {
+            let s_next = (s + 1) % sides;
+            let (a0, a1) = (r0 + s as u32, r0 + s_next as u32);
+            let (b0, b1) = (r1 + s as u32, r1 + s_next as u32);
+            triangles.push([a0, a1, b1]);
+            triangles.push([a0, b1, b0]);
+        }
+    }
+
+    let cap_start = vertices.len() as u32;
+    vertices.push(pts[0].into());
+    normals.push((-tangents[0]).into());
+    colors.push(samples[0].2);
+    for s in 0..sides {
+        let s_next = (s + 1) % sides;
+        triangles.push([cap_start, s_next as u32, s as u32]);
+    }
+
+    let cap_end = vertices.len() as u32;
+    let last_ring = ((n - 1) * sides) as u32;
+    vertices.push(pts[n - 1].into());
+    normals.push(tangents[n - 1].into());
+    colors.push(samples[n - 1].2);
+    for s in 0..sides {
+        let s_next = (s + 1) % sides;
+        triangles.push([cap_end, last_ring + s as u32, last_ring + s_next as u32]);
+    }
+
+    (SurfaceMesh { vertices, normals, triangles, nearest_atom: Vec::new() }, colors)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,8 +5,8 @@
 use crate::action::LoadAction;
 use crate::console::Console;
 use crate::dataset::ViewerDataset;
-use crate::fetch::{FetchParams, PdbId};
-use crate::files::{FileKind, InputFile};
+use crate::platform::fetch::{FetchParams, PdbId};
+use crate::platform::files::{FileKind, InputFile};
 use crate::jobs::{CancelToken, JobKind, JobOutput, JobQueue};
 use crate::session::Session;
 use smorgasprot_core::{AnalysisParams, interface::InterfacePartition};
@@ -124,7 +124,7 @@ pub fn apply(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, analysis: &AnalysisParams) {
-    if let Some(file) = crate::files::dialogs::pick_openable() {
+    if let Some(file) = crate::platform::files::dialogs::pick_openable() {
         open_file(ctx, jobs, file, analysis);
     }
 }
@@ -138,7 +138,7 @@ fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisPar
     jobs.spawn_with(ctx, JobKind::Pick, "Choosing a file…", |completer| {
         wasm_bindgen_futures::spawn_local(async move {
             let picked = rfd::AsyncFileDialog::new()
-                .add_filter("Structures and sessions", &crate::files::openable_extensions())
+                .add_filter("Structures and sessions", &crate::platform::files::openable_extensions())
                 .pick_file()
                 .await;
             let file = match picked {
@@ -154,7 +154,7 @@ fn open_dialog(ctx: &egui::Context, jobs: &mut JobQueue, _analysis: &AnalysisPar
 /// delivers the file (`JobOutput::Received`) for loading, saving it first if asked.
 fn fetch_entry(ctx: &egui::Context, jobs: &mut JobQueue, id: PdbId, params: &FetchParams, analysis: &AnalysisParams) {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(path) = crate::fetch::local::find(params, &id) {
+    if let Some(path) = crate::platform::fetch::local::find(params, &id) {
         return spawn_file(ctx, jobs, InputFile::from_path(path.to_string_lossy()), analysis);
     }
     #[cfg(target_arch = "wasm32")]
@@ -172,7 +172,7 @@ fn fetch_entry(ctx: &egui::Context, jobs: &mut JobQueue, id: PdbId, params: &Fet
             let result = server.read_response(&id, response).map(|bytes| {
                 #[cfg(not(target_arch = "wasm32"))]
                 let warning = save_params
-                    .and_then(|params| crate::fetch::local::save(&params, &id, &bytes).err())
+                    .and_then(|params| crate::platform::fetch::local::save(&params, &id, &bytes).err())
                     .map(|e| format!("Loaded {id}, but didn't save it: {e}"));
                 #[cfg(target_arch = "wasm32")]
                 let warning = None;

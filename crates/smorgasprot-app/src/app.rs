@@ -6,14 +6,15 @@ use crate::action::{Action, LoadAction};
 use crate::config::{self, AppConfig, ConfigWatcher, StartupConfig};
 use crate::dataset::ViewerDataset;
 use crate::export::Exporter;
-use crate::files;
+use crate::platform::files;
 use crate::jobs::{JobOutput, JobQueue, JobResult};
 use crate::loader;
-use crate::panels;
 use crate::render::GpuSurfaceRenderer;
 use crate::session;
 use crate::state::{RenderingSettings, UiState};
-use crate::viewport;
+use crate::ui::kit::side_dock;
+use crate::ui::modes::{self, ModeCtx};
+use crate::ui::shell;
 use crate::workspace::Workspace;
 use egui::panel::Side;
 use egui::{CentralPanel, Context, SidePanel, TopBottomPanel};
@@ -160,63 +161,71 @@ impl eframe::App for SmorgasprotApp {
 
         // Edge panels must be added before the central panel.
         TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            panels::top_bar::show(ui, self.workspace.active().is_some(), &mut self.state, &mut actions);
+            shell::top_bar::show(ui, self.workspace.active().is_some(), &mut self.state, &mut actions);
         });
         if self.state.panels.status_bar {
             TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
                 let running: Vec<_> = self.jobs.running().collect();
-                panels::status_bar::show(ui, self.workspace.active(), &running, &mut self.state, &mut actions);
+                shell::status_bar::show(ui, self.workspace.active(), &running, &mut self.state, &mut actions);
             });
         }
 
         if let Some(ds) = self.workspace.active_mut() {
+            let backend = self.config.rendering.backend;
+            let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
+            let mut mode_ctx = ModeCtx {
+                ds,
+                state: &mut self.state,
+                rendering: &self.config.rendering,
+                gpu: active_gpu,
+                actions: &mut actions,
+            };
+
             let controls = SidePanel::left("controls")
                 .resizable(true)
                 .default_width(LEFT_PANEL_WIDTH)
                 .width_range(SIDE_PANEL_RANGE);
-            panels::side_dock::show(ctx, controls, self.state.panels.left_controls, |ui| {
-                panels::controls(ui, ds, &mut self.state, &mut actions);
+            side_dock::show(ctx, controls, mode_ctx.state.panels.left_controls, |ui| {
+                modes::left_panel(ui, &mut mode_ctx);
             });
             let inspector = SidePanel::right("inspector")
                 .resizable(true)
                 .default_width(RIGHT_PANEL_WIDTH)
                 .width_range(SIDE_PANEL_RANGE);
-            panels::side_dock::show(ctx, inspector, self.state.panels.right_inspector, |ui| {
-                panels::inspector(ui, ds, &mut self.state);
+            side_dock::show(ctx, inspector, mode_ctx.state.panels.right_inspector, |ui| {
+                modes::right_panel(ui, &mut mode_ctx);
             });
             let viewport_rect = ctx.available_rect();
-            let backend = self.config.rendering.backend;
-            let active_gpu = self.gpu_surfaces.as_mut().filter(|gpu| gpu.enabled_for(backend));
-            let central = if self.state.transparent_capture {
+            let central = if mode_ctx.state.transparent_capture {
                 CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::TRANSPARENT))
             } else {
                 CentralPanel::default()
             };
             central.show(ctx, |ui| {
                 self.exporter.viewport_rect = Some(ui.max_rect());
-                viewport::show(ui, ds, &mut self.state, &self.config.rendering, active_gpu);
+                modes::central_view(ui, &mut mode_ctx);
                 // The edge tabs sit over the viewport, so a transparent capture would include them.
-                if !self.state.transparent_capture {
-                    let panels = &mut self.state.panels;
-                    panels::side_dock::tab(ui, viewport_rect, Side::Left, "controls", &mut panels.left_controls);
-                    panels::side_dock::tab(ui, viewport_rect, Side::Right, "inspector", &mut panels.right_inspector);
+                if !mode_ctx.state.transparent_capture {
+                    let panels = &mut mode_ctx.state.panels;
+                    side_dock::tab(ui, viewport_rect, Side::Left, "controls", &mut panels.left_controls);
+                    side_dock::tab(ui, viewport_rect, Side::Right, "inspector", &mut panels.right_inspector);
                 }
             });
         } else {
             let loading = self.jobs.is_busy();
             CentralPanel::default().show(ctx, |ui| {
-                panels::welcome::show(ui, loading, &mut self.state, &mut actions);
+                shell::welcome::show(ui, loading, &mut self.state, &mut actions);
             });
         }
 
         if self.state.panels.preferences {
             let gpu = self.gpu_surfaces.as_ref();
-            let runtime = panels::preferences::RenderRuntime {
+            let runtime = shell::preferences::RenderRuntime {
                 gpu_api: gpu.map(GpuSurfaceRenderer::api_name),
                 gpu_surfaces: gpu.is_some_and(|g| g.enabled_for(self.config.rendering.backend)),
                 wboit_supported: gpu.is_some_and(GpuSurfaceRenderer::wboit_supported),
             };
-            panels::preferences::show(
+            shell::preferences::show(
                 ctx,
                 &mut self.state,
                 &mut self.config,
@@ -227,17 +236,17 @@ impl eframe::App for SmorgasprotApp {
             );
         }
         if self.state.panels.console {
-            panels::console::show(ctx, &mut self.state);
+            shell::console::show(ctx, &mut self.state);
         }
-        panels::fetch_dialog::show(ctx, &mut self.state, &mut actions);
-        panels::about::show(ctx, &mut self.state);
+        shell::fetch_dialog::show(ctx, &mut self.state, &mut actions);
+        shell::about::show(ctx, &mut self.state);
         #[cfg(target_arch = "wasm32")]
         if let Some(label) = self.jobs.blocking_label() {
-            panels::busy_overlay::show(ctx, label);
+            shell::busy_overlay::show(ctx, label);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        panels::quit_dialog::show(ctx, &mut self.state);
-        panels::drop_overlay::show(ctx, &self.state);
+        shell::quit_dialog::show(ctx, &mut self.state);
+        shell::drop_overlay::show(ctx, &self.state);
 
         for action in actions {
             self.apply(action, ctx);

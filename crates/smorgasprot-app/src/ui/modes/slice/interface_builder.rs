@@ -1,6 +1,6 @@
 //! Popover for creating or editing an interface: chain sides plus atom inclusion criteria.
 
-use super::super::widgets::{button_popover, close_popover, popover_header};
+use crate::ui::kit::widgets::{button_popover, close_popover, popover_header};
 use crate::action::{Action, InterfaceAction};
 use crate::dataset::{InterfaceTarget, ViewerDataset};
 use crate::loader::{GROUP_A_NAME, GROUP_B_NAME};

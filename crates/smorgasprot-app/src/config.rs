@@ -2,7 +2,7 @@
 //! Stores rendering, view, and analysis settings in RON while keeping session state separate.
 
 use crate::action::ConfigAction;
-use crate::fetch::FetchParams;
+use crate::platform::fetch::FetchParams;
 use crate::state::{RenderingSettings, UiState, ViewParams};
 use serde::{Deserialize, Serialize};
 use smorgasprot_core::params::AnalysisParams;

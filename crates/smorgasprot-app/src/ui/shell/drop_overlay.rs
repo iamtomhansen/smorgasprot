@@ -1,6 +1,6 @@
 //! Full-window hint shown while files are dragged over the app.
 
-use crate::files;
+use crate::platform::files;
 use crate::state::UiState;
 use egui::{Align2, Context, FontId, Id, LayerId, Order};
 

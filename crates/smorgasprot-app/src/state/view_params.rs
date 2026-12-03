@@ -269,7 +269,7 @@ impl DarkMode {
     /// Whether to start dark. `Auto` reads the local clock; dark if the time is unavailable.
     pub fn resolve(self) -> bool {
         match self {
-            Self::Auto => crate::clock::now().is_none_or(|t| !(9..17).contains(&t.hour)),
+            Self::Auto => crate::platform::clock::now().is_none_or(|t| !(9..17).contains(&t.hour)),
             Self::On => true,
             Self::Off => false,
         }

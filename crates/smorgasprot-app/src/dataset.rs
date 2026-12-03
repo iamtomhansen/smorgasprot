@@ -1,6 +1,6 @@
 //! Render-ready snapshot of one loaded complex and its interface maps.
 
-use crate::files::InputFile;
+use crate::platform::files::InputFile;
 use crate::state::SurfaceCulling;
 use glam::{Vec2, Vec3};
 use std::sync::Arc;

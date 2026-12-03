@@ -1,23 +1,80 @@
-//! Garnish workspace panel: PyMOL/ChimeraX-style representation calibration with dedicated Channels and Presentation popovers.
+//! Garnish ("3. Garnish") workspace mode: representation styling controls, 3D studio canvas,
+//! and active legend + palette editor.
 
-use super::widgets::{
-    UNIT_RANGE, choice_combo, choice_combo_short, color_channel_control, named_popover, param_group_controls,
-    popover_header, presentation_popover, scalar_channel_control, section, slider, sphere_popovers,
-};
 use crate::dataset::ViewerDataset;
+use crate::render::GpuSurfaceRenderer;
 use crate::state::{
-    AtomSizeMode, BallStickParams, BallStickQuality, BallStickRepStyle, BondColorMode, CartoonParams, CartoonQuality,
-    CartoonRepStyle, ChainColorLens, ColorLens, PresentationCaps, RibbonRepStyle, RibbonStyle, SurfaceRepStyle,
-    UiState,
+    AtomSizeMode, BallStickParams, BallStickQuality, BallStickRepStyle, BondColorMode,
+    CartoonParams, CartoonQuality, CartoonRepStyle, ChainColorLens, ColorLens, PresentationCaps,
+    RenderingSettings, RibbonRepStyle, RibbonStyle, SurfaceRepStyle, UiState,
 };
+use crate::ui::kit::widgets::{
+    UNIT_RANGE, choice_combo, choice_combo_short, color_channel_control, named_popover,
+    param_group_controls, popover_header, presentation_popover, scalar_channel_control, section,
+    slider, sphere_popovers,
+};
+use crate::ui::kit::{legend, palette_editor};
+use crate::viewport;
 use egui::{ComboBox, RichText, Slider, Ui};
 use smorgasprot_core::mesh::SurfaceParams;
+
+pub const TAB_LABEL: &str = "3. Garnish (Presentation)";
 
 /// Pause after the last surface parameter edit before triggering a full 3D remesh (s).
 const SURFACE_REMESH_DEBOUNCE_S: f64 = 0.2;
 
-/// Renders the Garnish tab's side panel.
-pub fn show(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
+/// Central 3D viewport for the Garnish workspace.
+pub fn central_view(
+    ui: &mut Ui,
+    ds: &ViewerDataset,
+    state: &mut UiState,
+    rendering: &RenderingSettings,
+    gpu: Option<&mut GpuSurfaceRenderer>,
+) {
+    viewport::show_garnish(ui, ds, state, rendering, gpu);
+}
+
+/// Right-hand panel for the Garnish workspace: active legend and interactive palette editor.
+pub fn right_panel(ui: &mut Ui, ds: &ViewerDataset, state: &mut UiState) {
+    ui.heading("Palette & Legend");
+    ui.add_space(4.0);
+
+    let g = &state.garnish;
+    let cx = &state.slice;
+    let (surf_vis, rib_vis, cart_vis, bs_vis, sph_vis) = if g.sync_with_slice {
+        (cx.show_surface, cx.show_ribbon, cx.show_cartoon, cx.show_ball_stick, cx.show_spheres)
+    } else {
+        (g.surface_visible, g.ribbon_visible, g.cartoon_visible, g.ball_stick_visible, g.spheres_visible)
+    };
+    let pal = &state.palette;
+    section(ui, "Active Legend", |ui| {
+        let mut any = legend::render_representation_legends(
+            ui,
+            ds,
+            g,
+            pal,
+            surf_vis,
+            rib_vis,
+            cart_vis,
+            bs_vis,
+            sph_vis,
+            "Atom spheres",
+        );
+        if g.show_interface {
+            any |= legend::render_interface_legend(ui, ds, cx, g.bfactor_mode, &pal.thresholds, pal);
+        }
+        if !any {
+            ui.weak("Enable a representation to see its legend.");
+        }
+    });
+
+    section(ui, "Active Palette Editor", |ui| {
+        palette_editor::palette_editor(ui, &mut state.palette);
+    });
+}
+
+/// Left-hand controls panel for the Garnish workspace.
+pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState) {
     ui.heading("Presentation & styling");
     ui.checkbox(&mut state.garnish.sync_with_slice, "Sync with Slice")
         .on_hover_text("Apply Slice camera, explode offsets, and layer visibility/alphas in Garnish");

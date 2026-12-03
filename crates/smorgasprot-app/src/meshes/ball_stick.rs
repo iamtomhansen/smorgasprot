@@ -78,7 +78,7 @@ pub fn select_ball_stick_atoms(ds: &ViewerDataset, complex: &Structure, scope: B
 }
 
 /// Appends a single uncapped or capped 8-sided cylinder segment between `pa` and `pb`.
-pub(super) fn push_cylinder_segment(
+pub fn push_cylinder_segment(
     pa: Vec3,
     pb: Vec3,
     radius: f32,

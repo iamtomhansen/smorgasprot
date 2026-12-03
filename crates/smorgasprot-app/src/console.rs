@@ -1,7 +1,7 @@
 //! In-app console: a timestamped log that handlers and panels write to. The status bar shows the
 //! newest entry as a banner; the console window shows the full history.
 
-use crate::clock::{self, LocalTime};
+use crate::platform::clock::{self, LocalTime};
 use std::time::Duration;
 
 /// Oldest entries are dropped beyond this many.

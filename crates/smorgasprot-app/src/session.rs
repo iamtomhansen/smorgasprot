@@ -5,7 +5,7 @@
 use crate::action::SessionAction;
 use crate::camera::CameraState;
 use crate::dataset::ViewerDataset;
-use crate::files::InputFile;
+use crate::platform::files::InputFile;
 use crate::loader::DatasetSpec;
 use crate::state::{LabelBuilder, SurfaceCulling, UiState, WorkspaceTab};
 use crate::workspace::Workspace;
@@ -249,7 +249,7 @@ pub fn apply(action: SessionAction, workspace: &Workspace, state: &mut UiState) 
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save(ds: &ViewerDataset, state: &mut UiState) {
-    let Some(path) = crate::files::dialogs::pick_session_save(&default_file_name(ds)) else { return };
+    let Some(path) = crate::platform::files::dialogs::pick_session_save(&default_file_name(ds)) else { return };
     let written = Session::capture(ds, state).and_then(|s| s.encode()).and_then(|bytes| {
         std::fs::write(&path, bytes).map_err(|e| format!("Failed to write {}: {e}", path.display()))
     });

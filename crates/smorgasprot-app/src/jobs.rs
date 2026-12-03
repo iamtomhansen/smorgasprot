@@ -12,7 +12,7 @@
 use crate::action::JobAction;
 use crate::console::Console;
 use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
-use crate::files::InputFile;
+use crate::platform::files::InputFile;
 use crate::session::SessionView;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

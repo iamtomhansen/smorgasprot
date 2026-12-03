@@ -1,9 +1,9 @@
 //! App-level commands emitted by UI panels and applied once per frame by `SmorgasprotApp`,
 //! grouped by the domain whose module handles them.
 
-use crate::fetch::PdbId;
+use crate::platform::fetch::PdbId;
 use crate::dataset::InterfaceTarget;
-use crate::files::InputFile;
+use crate::platform::files::InputFile;
 use crate::jobs::JobId;
 use smorgasprot_core::interface::InterfacePartition;
 

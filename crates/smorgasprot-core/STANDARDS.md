@@ -1,4 +1,5 @@
-# Scientific coding standards (`smorgasprot-core`)
+# Scientific coding standards
+*for (`smorgasprot-core`)*
 
 Thomas Hansen, 3 Dec 2026
 
@@ -28,11 +29,11 @@ Every `.rs` file in `smorgasprot-core` begins with a `//!` module-level doc comm
 //! - Algorithmic or numerical trade-offs (e.g., why Algorithm B was chosen over Algorithm A).
 //! - Physical units, coordinate conventions, and key invariants.
 //!
-//! ## References
+//! ## References (if present)
 //! - Author, A., Author, B., Author, C. (Year). Title of the work. https://doi.org/d.o.i.
 //!
 //! ## TODO
-//! - Known improvements, optimizations, or future extensions.
+//! - Known limitations, optimizations, or future extensions.
 ```
 
 ---
@@ -80,8 +81,8 @@ Any scientific constants, assumptions, and/or equations must be referenced.
 
 ---
 
-## 6. Human code
+## 6. Humanized code
 
-AI coding speed things up, but AI agents are sloppy.
+AI coding speed things up, and allows a biochemist like me to (for example) write Jacobi eigenvector logic, but AI agents are sloppy.
 - Every line of code in this crate requires human auditing.
 - Once a module's docs (`## Summary` and `## Considerations`) sections are written by a human, **AI agents may not touch them**. If a code change invalidates, contradicts, or warrants an update, the AI should **inform the human scientist** so they can decide what to update.

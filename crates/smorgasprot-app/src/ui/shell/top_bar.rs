@@ -1,8 +1,8 @@
 //! Top menu bar: File and View menus, and the workspace tabs.
 
 use crate::action::{Action, ExportAction, LoadAction, SessionAction, WorkspaceAction};
-use crate::state::{UiState, WorkspaceTab};
-use super::widgets::Tab;
+use crate::state::UiState;
+use crate::ui::kit::widgets::Tab;
 use egui::Ui;
 
 /// The project's docs folder on GitHub.
@@ -89,11 +89,8 @@ pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut V
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (tab, label) in [
-                (WorkspaceTab::Slice, "1. Slice (Interfaces)"),
-                (WorkspaceTab::Cartography, "2. Sandwich (2D/3D Cartography)"),
-                (WorkspaceTab::Garnish, "3. Garnish (Presentation)"),
-            ] {
+            for tab in crate::ui::modes::ALL_TABS {
+                let label = crate::ui::modes::tab_label(tab);
                 if ui.add(Tab::new(label, state.active_tab == tab)).clicked() {
                     state.switch_tab(tab);
                 }

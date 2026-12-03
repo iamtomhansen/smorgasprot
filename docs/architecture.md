@@ -61,19 +61,18 @@ smorgasprot/
         ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot)
         ├── loader.rs             Load pipeline (parse → partition → map → meshes) for structures and sessions, the embedded example; handles LoadAction
         ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
-        ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
-        ├── fetch.rs              PDB entry IDs, FetchParams, download URLs (RCSB/PDBe/PDBj via ehttp), native mirror + download-folder lookup
+        ├── platform.rs           Low-level OS/WASM adapters: clock (local time), files (rfd dialogs, drag-and-drop), fetch (PDB IDs, mirrors, RCSB/PDBe/PDBj)
         ├── session.rs            Session files (.smorg): capture/encode/decode, presentation settings, per-tab camera view, save (native dialog or browser download); handles SessionAction
-        ├── clock.rs              Local time of day from the platform (libc / Win32 / JS Date), for console stamps and the automatic theme
         ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
         ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
         ├── console.rs            Console: message log stamped with local time (plus job duration where timed); the status bar shows the newest entry
-        ├── state.rs              UiState; options, tween, view_params
-        ├── style.rs              palette, lenses, sizing
+        ├── state.rs              UiState; slice, cartography, garnish, presentation, tween, view_params
+        ├── style.rs              palette, lenses, sizing, channels
         ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile and IconButton widgets
-        ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), about, busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
+        ├── meshes.rs             Procedural 3D molecular mesh builders: cartoon (DSSP + Cα prism), ball_stick, spheres
         ├── render.rs             wgpu 3D renderer: types, pipelines, targets, buffers, surface (GpuSurfaceRenderer), shaders/*.wgsl
-        ├── viewport.rs           Input, picking, right-click menu, scene dispatch; complex_scene, cartography_scene, gizmo, grid, scale_bar, draw_list, plane_space, ball_stick_mesh, cartoon_mesh
+        ├── viewport.rs           Reusable 3D canvas engine (camera input, gizmo, grid, scale_bar, draw_list, plane_space, scene_common); slice_scene/{gpu,cpu}, cartography_scene/{picking,gpu,cpu,overlays}
+        ├── ui.rs                 Three-tier UI: kit/ (widgets/{popovers,param_editor}, cards, legend, palette_editor, side_dock), shell/ (top_bar, status_bar, welcome, preferences, console, modals/overlays), modes/ (ModeCtx dispatch; slice, cartography, garnish)
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG)
 ```
 

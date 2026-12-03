@@ -1,6 +1,6 @@
 //! Floating app-wide Preferences window: Rendering backend, View defaults, Analysis defaults, and config actions.
 
-use super::widgets;
+use crate::ui::kit::widgets;
 use crate::action::{Action, ConfigAction};
 use crate::config::AppConfig;
 use crate::state::{RenderBackend, RenderingSettings, TransparencyMode, UiState};
