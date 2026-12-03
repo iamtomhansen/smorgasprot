@@ -6,6 +6,7 @@ mod marching_squares;
 mod polygon;
 mod power_diagram;
 mod spatial_grid;
+mod sphere;
 mod surface_nets;
 
 pub use angles::{angle_deg, dihedral_deg};
@@ -19,4 +20,5 @@ pub use polygon::{
 };
 pub use power_diagram::{FittedRegion, PowerFit, fit_power_radii};
 pub use spatial_grid::{SpatialGrid2D, SpatialGrid3D};
+pub use sphere::{GeodesicPreset, unit_geodesic_sphere};
 pub use surface_nets::{Smoothing, SurfaceNet3, surface_net_2d, surface_net_3d};

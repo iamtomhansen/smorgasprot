@@ -5,7 +5,7 @@ pub mod chemistry;
 pub mod contacts;
 pub mod geometry;
 pub mod interface;
-pub mod isosurface;
+pub mod mesh;
 pub mod minimize;
 pub mod parallel;
 pub mod params;
@@ -13,7 +13,6 @@ pub mod physics;
 pub mod sasa;
 pub mod selection;
 pub mod structure;
-pub mod surface;
 
 pub use interface::*;
 pub use params::AnalysisParams;
@@ -22,3 +21,5 @@ pub use selection::AtomSelection;
 // Compatibility aliases for submodule paths.
 pub use interface::contour;
 pub use interface::projection2d;
+pub use mesh::isosurface;
+pub use mesh::molecular as surface;

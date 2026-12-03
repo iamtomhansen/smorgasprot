@@ -36,12 +36,12 @@ use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::{
     AtomNode, EdgeKind, InterfaceEdge, InterfaceMap, ProjectionPlane, ResidueTerritory,
 };
+use super::graph::extract_3d_interface_graph;
 use super::uv_mesh::build_interface_sheet_mesh;
 use crate::geometry::SpatialGrid2D;
 use crate::structure::Structure;
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 use crate::params::AnalysisParams;
-use crate::physics::extract_3d_interface_graph;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

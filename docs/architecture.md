@@ -12,40 +12,47 @@ smorgasprot/
     ├── smorgasprot-core/src/
     │   ├── parallel.rs           Order-preserving parallel loops (rayon natively, sequential on wasm)
     │   ├── params.rs             AnalysisParams + param_group!/param_choice! macros (every tunable, with docs and ranges)
+    │   ├── chemistry.rs          Coordinate-independent chemical identity & physicochemical tables (future chematic/CCD home)
+    │   ├── chemistry/
+    │   │   └── amino_acids.rs    ElementExt (vdW/covalent radii), AminoAcid, ResidueKind classification
+    │   ├── geometry.rs           Pure 2D/3D math, no molecular types beyond indices
+    │   ├── geometry/
+    │   │   ├── angles.rs         Bond and dihedral angles
+    │   │   ├── spatial_grid.rs   2D/3D uniform hash grids
+    │   │   ├── grid.rs           Regular 2D/3D sampling grids, 3D flood fill & connected components
+    │   │   ├── sphere.rs         Geodesic unit-sphere polyhedra (GeodesicPreset, unit_geodesic_sphere)
+    │   │   ├── surface_nets.rs   Dual surface nets: 2D contour loops and 3D meshes
+    │   │   ├── power_diagram.rs  Power diagrams with radii fitted to target areas (damped Newton)
+    │   │   ├── polygon.rs        Clipping, simplification, Chaikin smoothing, point-in-polygon, ear-clipping & Delaunay triangulation
+    │   │   └── marching_squares.rs Placeholder
     │   ├── structure.rs          A loaded molecular structure and everything intrinsic to it
     │   ├── structure/
     │   │   ├── model.rs          Index newtypes, Structure, ChainRecord, ResidueRecord, AtomRecord, Bond/BondKind, SecStruct
     │   │   ├── ingest.rs         PDB/mmCIF bytes (optionally gzipped) → Structure; decodes once, shared by pdbtbx and dssp's file records
     │   │   ├── dssp.rs           Secondary structure: DSSP 4.6 (Kabsch–Sander) or file records, per DsspParams
     │   │   ├── torsions.rs       Backbone φ/ψ/ω
-    │   │   └── rotamers.rs       Stub
-    │   ├── geometry.rs           Pure 2D/3D math, no molecular types beyond indices
-    │   ├── geometry/
-    │   │   ├── angles.rs         Bond and dihedral angles
-    │   │   ├── spatial_grid.rs   2D/3D uniform hash grids
-    │   │   ├── grid.rs           Regular 2D/3D sampling grids for scalar fields
-    │   │   ├── surface_nets.rs   Dual surface nets: 2D contour loops and 3D meshes
-    │   │   ├── power_diagram.rs  Power diagrams with radii fitted to target areas (damped Newton)
-    │   │   └── polygon.rs        Clipping, simplification, conforming edge splits, signed area
-    │   ├── amino_acids.rs        Residue/element classification, vdW radii
-    │   ├── contacts.rs           Atom–atom connectivity and EdgeKind
-    │   ├── contacts/             Covalent bonds (templates, geometric, disulfides, isopeptides) and noncovalent criteria (H-bonds, salt bridges, vdW clashes, coordination)
-    │   ├── sasa.rs               Shrake-Rupley ΔSASA, interface inclusion
-    │   ├── physics.rs            Interface graph extraction, aliphatic packing
+    │   │   └── rotamers.rs       Placeholder
     │   ├── selection.rs          AtomSelection algebra (predicates, combinators, and Structure queries)
-    │   ├── isosurface.rs         SurfaceMesh, atom-tagged surface-net extraction, mesh volume/area
+    │   ├── contacts.rs           Atom–atom connectivity and EdgeKind
+    │   ├── contacts/             Covalent bonds (templates, geometric, disulfides, isopeptides placeholder) and noncovalent criteria (H-bonds, salt bridges, vdW clashes, coordinations placeholder)
+    │   ├── physics.rs            Structure-level biophysical scoring (pair classification, aliphatic packing density) — independent of interface/
+    │   ├── sasa.rs               Shrake-Rupley ΔSASA, interface inclusion
+    │   ├── mesh.rs               Atom-annotated 3D triangle meshes and molecular surfaces
+    │   ├── mesh/
+    │   │   ├── isosurface.rs     SurfaceMesh, atom-tagged surface-net extraction, divergence-theorem volume/area/centroid
+    │   │   └── molecular.rs      Per-chain molecular surface (surface nets on a smooth-union SDF)
     │   ├── interface.rs          Submodule declarations and re-exports for interface cartography & geometry
     │   ├── interface/
     │   │   ├── definition.rs     InterfaceSide, InterfaceCriterion, InterfacePartition
-    │   │   ├── model.rs          InterfaceMap, ProjectionPlane, ResidueTerritory, AtomNode, InterfaceEdge, InterfaceGeometry
-    │   │   ├── projection2d.rs   Projection plane (SVD), 2D relaxation (optional Dorling spacing) → build_interface_map
-    │   │   ├── contour.rs        Residue territory contours (area-fitted power diagram, 2D surface nets), auto SASA scale
-    │   │   ├── uv_mesh.rs        Interface sheet mesh
-    │   │   ├── envelope.rs       Contact envelope, shape complementarity
+    │   │   ├── model.rs          InterfaceMap, ProjectionPlane, ResidueTerritory, AtomNode, InterfaceEdge, InterfaceGeometry (Vec2/Vec3)
+    │   │   ├── graph.rs          3D interface graph extraction (SASA + aliphatic packing + contact classification)
+    │   │   ├── projection2d.rs   Projection plane (SVD), 2D relaxation (SpatialGrid2D repulsion, optional Dorling spacing) → build_interface_map
+    │   │   ├── contour.rs        Residue territory contours (area-fitted power diagram, 2D surface nets), auto SASA scale, fold-aware 3D draping
+    │   │   ├── uv_mesh.rs        Interface bisector sheet mesh (log-mean-exp SDF)
+    │   │   ├── envelope.rs       Contact envelope, Lawrence & Colman shape complementarity
     │   │   ├── negative_mesh.rs  Sub-solvent voids + volume
-    │   │   └── cavities.rs       Probe-accessible cavities and channels
-    │   ├── surface.rs            Per-chain molecular surface (surface nets on a smooth-union SDF)
-    │   └── minimize.rs, chemistry.rs  Stubs
+    │   │   └── cavities.rs       Probe-accessible buried cavities and solvent channels
+    │   └── minimize.rs           Placeholder
     └── smorgasprot-app/src/
         ├── main.rs               Native CLI: load, then GUI / --export-html / --serve
         ├── lib.rs                Module map and layering
@@ -73,7 +80,7 @@ smorgasprot/
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG), html.rs + template.html (frozen viewer), server.rs (--serve)
 ```
 
-Modules use the `foo.rs` + `foo/` layout (no `mod.rs`).
+Modules use the `foo.rs` + `foo/` layout (no `mod.rs`). Within `smorgasprot-core`, dependencies flow strictly downward: `chemistry` & `geometry` → `structure` → `selection` → `contacts` / `physics` / `sasa` → `mesh` → `interface`.
 
 There is deliberately **one** type for "a loaded structure": `dataset::ViewerDataset`
 (`workspace::Workspace` only holds the open ones and tracks the active one). It
@@ -88,10 +95,10 @@ draft/commit pair.
 flowchart LR
     path["InputFile (path or bytes)"] --> parse["structure::load_structure_from_bytes"]
     part["InterfacePartition (Group A / B chains)"]
-    parse --> map["flatten::build_interface_map"]
+    parse --> map["interface::projection2d::build_interface_map"]
     part --> map
-    parse --> surf["surface::build_chain_surface_mesh (per chain)"]
-    map --> geom["interface_geometry::build_interface_geometry"]
+    parse --> surf["mesh::molecular::build_chain_surface_mesh (per chain)"]
+    map --> geom["interface::build_interface_geometry"]
     surf --> geom
     part --> geom
     map --> ds["ViewerDataset"]
