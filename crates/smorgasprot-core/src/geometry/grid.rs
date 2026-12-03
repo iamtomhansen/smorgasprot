@@ -6,6 +6,8 @@
 //! the layout of the grid, [`Grid2`] and [`Grid3`], which is used in other module, like
 //! [`crate::geometry::spatial_grid`], to implement spatial hashing and neighborhood queries.
 
+use std::collections::VecDeque;
+
 use glam::{Vec2, Vec3};
 
 /// Corner offsets of a 3D cell, in the order used for per-cell corner scans.
@@ -179,6 +181,102 @@ impl Grid3 {
         let clamp = |v: f32, n: usize| ((v.round() as isize).max(0) as usize).min(n - 1);
         self.index(clamp(g.x, self.nx), clamp(g.y, self.ny), clamp(g.z, self.nz))
     }
+}
+
+/// 6-connected BFS over an `nx × ny × nz` grid from all `seeds && passable` voxels.
+/// Returns a mask of every `passable` voxel reachable from `seeds`.
+pub fn flood_fill_grid3(
+    passable: &[bool],
+    seeds: &[bool],
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Vec<bool> {
+    let total = nx * ny * nz;
+    let mut reachable = vec![false; total];
+    let mut queue = VecDeque::new();
+    let stride_y = nz;
+    let stride_x = ny * nz;
+
+    for g in 0..total {
+        if passable[g] && seeds[g] {
+            reachable[g] = true;
+            queue.push_back(g);
+        }
+    }
+
+    while let Some(g) = queue.pop_front() {
+        let ix = g / stride_x;
+        let rem = g % stride_x;
+        let iy = rem / stride_y;
+        let iz = rem % stride_y;
+
+        let mut try_push = |nx_i: usize, ny_i: usize, nz_i: usize| {
+            let ng = nx_i * stride_x + ny_i * stride_y + nz_i;
+            if passable[ng] && !reachable[ng] {
+                reachable[ng] = true;
+                queue.push_back(ng);
+            }
+        };
+
+        if ix > 0 { try_push(ix - 1, iy, iz); }
+        if ix + 1 < nx { try_push(ix + 1, iy, iz); }
+        if iy > 0 { try_push(ix, iy - 1, iz); }
+        if iy + 1 < ny { try_push(ix, iy + 1, iz); }
+        if iz > 0 { try_push(ix, iy, iz - 1); }
+        if iz + 1 < nz { try_push(ix, iy, iz + 1); }
+    }
+
+    reachable
+}
+
+/// Groups `true` voxels in `mask` into 6-connected components of `(ix, iy, iz)` coordinates.
+pub fn connected_components_grid3(
+    mask: &[bool],
+    nx: usize,
+    ny: usize,
+    nz: usize,
+) -> Vec<Vec<(usize, usize, usize)>> {
+    let total = nx * ny * nz;
+    let stride_y = nz;
+    let stride_x = ny * nz;
+    let mut visited = vec![false; total];
+    let mut components = Vec::new();
+    let mut queue = VecDeque::new();
+
+    for start in 0..total {
+        if !mask[start] || visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        queue.push_back(start);
+        let mut comp = Vec::new();
+
+        while let Some(g) = queue.pop_front() {
+            let ix = g / stride_x;
+            let rem = g % stride_x;
+            let iy = rem / stride_y;
+            let iz = rem % stride_y;
+            comp.push((ix, iy, iz));
+
+            let mut try_push = |nx_i: usize, ny_i: usize, nz_i: usize| {
+                let ng = nx_i * stride_x + ny_i * stride_y + nz_i;
+                if mask[ng] && !visited[ng] {
+                    visited[ng] = true;
+                    queue.push_back(ng);
+                }
+            };
+            if ix > 0 { try_push(ix - 1, iy, iz); }
+            if ix + 1 < nx { try_push(ix + 1, iy, iz); }
+            if iy > 0 { try_push(ix, iy - 1, iz); }
+            if iy + 1 < ny { try_push(ix, iy + 1, iz); }
+            if iz > 0 { try_push(ix, iy, iz - 1); }
+            if iz + 1 < nz { try_push(ix, iy, iz + 1); }
+        }
+        components.push(comp);
+    }
+
+    components
 }
 
 #[cfg(test)]

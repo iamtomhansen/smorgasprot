@@ -2,8 +2,13 @@
 //! 
 //! ## Summary
 //! Identifies probe-accessible cavities in the interfacial space. Useful to detect buried pockets
-//! and solvent-accessible channels. Probe sizing can be calibrated to e.g. water (1.4 Å), proton
-//! (1.2 Å), or ion (Ca2+ 1.0 Å) radius.
+//! and solvent-accessible channels. Main function is [`build_interface_cavities`], which returns a
+//! [`CavityAnalysis`] containing aggregate statistics, as well as a list of individual
+//! [`CavityRecord`]s. Each [`CavityRecord`] can be individually analyzed via its 3D mesh, as well
+//! as various geometric characteristics.
+//! 
+//! Probe sizing can be calibrated to e.g. water (1.4 Å), proton (1.2 Å), or ion (Ca2+ 1.0 Å)
+//! radius.
 //!
 //! ## Considerations
 //! To find all available cavities, a theoretically infinitely small grid would be required. In
@@ -19,17 +24,14 @@
 //! sealed by the interface or connected to bulk solvent, as well as the size of the largest probe
 //! that can pass through the channel to bulk solvent.
 //! 
-//! ## References
-//! -  Volkov, A.G., Paula, S., Deamer, D.W. (1997). Two mechanisms of permeation of small neutral
-//!    molecules and ions across phospholipid bilayers. https://doi.org/10.1016/S0302-4598(96)05097-0
-//!    (for probe radius)
-//! 
 //! ## TODO
 //! - Add calculations for largest probe that can pass through a channel to bulk solvent (currently only largest probe that can fit inside the cavity is computed).
 //! - Do something about the ring of voxels around the interface that are not so much cavities as "external crevices".
+//! - True cavity connectivity (both to each other as well as to check for channels to bulk) requires CAVER-style analysis: Voronoi-skeleton bottlenecking
 
 use super::GeometryParams;
 use super::definition::InterfaceSide;
+use crate::geometry::{connected_components_grid3, flood_fill_grid3};
 use crate::isosurface::{extract_dual_surface_net, mesh_volume_area_centroid};
 use super::model::AtomNode;
 use crate::structure::{Structure, AtomIdx};
@@ -102,64 +104,6 @@ pub struct CavityAnalysis {
     pub cavities: Vec<CavityRecord>,
 }
 
-/// 6-connected BFS over a 3D grid from all `exterior_seed && passable` cells.
-/// Returns a mask of every `passable` cell reachable from the exterior.
-pub fn flood_fill_solvent_connectivity(
-    passable: &[bool],
-    exterior_seed: &[bool],
-    nx: usize,
-    ny: usize,
-    nz: usize,
-) -> Vec<bool> {
-    let total = nx * ny * nz;
-    let mut reachable = vec![false; total];
-    let mut queue = VecDeque::new();
-    let stride_y = nz;
-    let stride_x = ny * nz;
-
-    for g in 0..total {
-        if passable[g] && exterior_seed[g] {
-            reachable[g] = true;
-            queue.push_back(g);
-        }
-    }
-
-    while let Some(g) = queue.pop_front() {
-        let ix = g / stride_x;
-        let rem = g % stride_x;
-        let iy = rem / stride_y;
-        let iz = rem % stride_y;
-
-        let mut try_push = |nx_i: usize, ny_i: usize, nz_i: usize| {
-            let ng = nx_i * stride_x + ny_i * stride_y + nz_i;
-            if passable[ng] && !reachable[ng] {
-                reachable[ng] = true;
-                queue.push_back(ng);
-            }
-        };
-
-        if ix > 0 {
-            try_push(ix - 1, iy, iz);
-        }
-        if ix + 1 < nx {
-            try_push(ix + 1, iy, iz);
-        }
-        if iy > 0 {
-            try_push(ix, iy - 1, iz);
-        }
-        if iy + 1 < ny {
-            try_push(ix, iy + 1, iz);
-        }
-        if iz > 0 {
-            try_push(ix, iy, iz - 1);
-        }
-        if iz + 1 < nz {
-            try_push(ix, iy, iz + 1);
-        }
-    }
-
-    reachable
-}
 
 /// Partitions `mesh.triangles` into connected 2-manifold components via shared vertices.
 pub fn mesh_connected_components(mesh: &SurfaceMesh) -> Vec<Vec<usize>> {
@@ -354,7 +298,7 @@ pub fn build_interface_cavities(
         }
         let atom = &complex.atoms[a_idx];
         let pos = Vec3::from(atom.pos_3d);
-        let r = atom.vdw_radius_a + geom_p.implicit_h_skin_a;
+        let r = atom.vdw_radius_a;
         min_pt = min_pt.min(pos);
         max_pt = max_pt.max(pos);
 
@@ -415,7 +359,7 @@ pub fn build_interface_cavities(
     // 2. Erode empty space by probe_radius_a and classify solvent connectivity.
     let mut passable = vec![false; total_pts];
     let mut in_corridor = vec![false; total_pts];
-    let mut exterior_seed = vec![false; total_pts];
+    let mut bulk_solvent_seed = vec![false; total_pts];
 
     for ix in 0..nx {
         let on_x_edge = ix == 0 || ix + 1 == nx;
@@ -426,20 +370,21 @@ pub fn build_interface_cavities(
                 let g = ix * stride_x + iy * stride_y + iz;
                 let d_complex = phi_a[g].min(phi_b[g]);
                 let d_max = phi_a[g].max(phi_b[g]);
-                let corridor = !(on_x_edge || on_y_edge || on_z_edge) && d_max <= geom_p.void_max_gap_a;
+                let on_boundary = on_x_edge || on_y_edge || on_z_edge;
+                let corridor = !on_boundary && d_max <= geom_p.void_max_gap_a;
                 in_corridor[g] = corridor;
                 if d_complex >= p.probe_radius_a {
                     passable[g] = true;
-                    if !corridor {
-                        exterior_seed[g] = true;
+                    if on_boundary {
+                        bulk_solvent_seed[g] = true;
                     }
                 }
             }
         }
     }
 
-    let solvent_reachable = flood_fill_solvent_connectivity(&passable, &exterior_seed, nx, ny, nz);
-    let bottleneck = compute_bottleneck_radii(&phi_a, &phi_b, &exterior_seed, nx, ny, nz);
+    let solvent_reachable = flood_fill_grid3(&passable, &bulk_solvent_seed, nx, ny, nz);
+    let bottleneck = compute_bottleneck_radii(&phi_a, &phi_b, &bulk_solvent_seed, nx, ny, nz);
 
     // 3. Partition coarse passable corridor centers into buried vs. channel 6-connected components.
     let mut is_buried_center = vec![false; total_pts];
@@ -454,13 +399,35 @@ pub fn build_interface_cavities(
         }
     }
 
-    let buried_components = group_center_components(&is_buried_center, nx, ny, nz);
-    let channel_components = group_center_components(&is_channel_center, nx, ny, nz);
+    let mut buried_components = connected_components_grid3(&is_buried_center, nx, ny, nz);
+    let mut channel_components = connected_components_grid3(&is_channel_center, nx, ny, nz);
 
     // 4. Compute effective step and worst-case radial error after local 2^k subdivision.
     let refine_k = p.refinement_iterations.min(4) as u32;
     let effective_step_a = step / (1u32 << refine_k) as f32;
     let worst_case_radial_error_a = 0.5 * 3.0_f32.sqrt() * effective_step_a;
+
+    // When refining, check whether nearby buried pockets (or a buried pocket and a channel)
+    // connect via a probe-permissive path that was pinched off by coarse-grid voxel aliasing.
+    if refine_k > 0 {
+        resolve_fine_connectivity(
+            &mut buried_components,
+            &mut channel_components,
+            &mut is_buried_center,
+            &mut is_channel_center,
+            &solvent_reachable,
+            min_pt,
+            step,
+            nx,
+            ny,
+            nz,
+            effective_step_a,
+            &side_a_atoms,
+            &side_b_atoms,
+            geom_p.void_max_gap_a,
+            p.probe_radius_a,
+        );
+    }
 
     let fallback = nodes[0].global_atom;
     let mut buried_mesh = SurfaceMesh::default();
@@ -499,10 +466,15 @@ pub fn build_interface_cavities(
                 );
                 (mesh, max_r)
             } else {
+                let forbidden_coarse = if is_buried { &is_channel_center } else { &is_buried_center };
                 refine_and_mesh_component(
                     &comp,
                     min_pt,
                     step,
+                    nx,
+                    ny,
+                    nz,
+                    forbidden_coarse,
                     effective_step_a,
                     &side_a_atoms,
                     &side_b_atoms,
@@ -613,53 +585,182 @@ fn splat_atoms_onto_grid(
     }
 }
 
-/// Groups true voxels in `mask` into 6-connected components of `(ix, iy, iz)` coordinates.
-fn group_center_components(
-    mask: &[bool],
-    nx: usize,
-    ny: usize,
-    nz: usize,
-) -> Vec<Vec<(usize, usize, usize)>> {
-    let total = nx * ny * nz;
-    let stride_y = nz;
-    let stride_x = ny * nz;
-    let mut visited = vec![false; total];
-    let mut components = Vec::new();
-    let mut queue = VecDeque::new();
-
-    for start in 0..total {
-        if !mask[start] || visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        queue.push_back(start);
-        let mut comp = Vec::new();
-
-        while let Some(g) = queue.pop_front() {
-            let ix = g / stride_x;
-            let rem = g % stride_x;
-            let iy = rem / stride_y;
-            let iz = rem % stride_y;
-            comp.push((ix, iy, iz));
-
-            let mut try_push = |nx_i: usize, ny_i: usize, nz_i: usize| {
-                let ng = nx_i * stride_x + ny_i * stride_y + nz_i;
-                if mask[ng] && !visited[ng] {
-                    visited[ng] = true;
-                    queue.push_back(ng);
-                }
-            };
-            if ix > 0 { try_push(ix - 1, iy, iz); }
-            if ix + 1 < nx { try_push(ix + 1, iy, iz); }
-            if iy > 0 { try_push(ix, iy - 1, iz); }
-            if iy + 1 < ny { try_push(ix, iy + 1, iz); }
-            if iz > 0 { try_push(ix, iy, iz - 1); }
-            if iz + 1 < nz { try_push(ix, iy, iz + 1); }
-        }
-        components.push(comp);
+/// Checks on a local fine sub-grid (`eff_step`) whether any nearby coarse buried components
+/// connect to each other (or to bulk solvent / an adjacent channel) through a probe-permissive path
+/// that was pinched off by coarse-grid voxel aliasing, merging or promoting them accordingly.
+#[allow(clippy::too_many_arguments)]
+fn resolve_fine_connectivity(
+    buried_components: &mut Vec<Vec<(usize, usize, usize)>>,
+    channel_components: &mut Vec<Vec<(usize, usize, usize)>>,
+    is_buried_center: &mut [bool],
+    is_channel_center: &mut [bool],
+    solvent_reachable: &[bool],
+    coarse_min_pt: Vec3,
+    coarse_step: f32,
+    coarse_nx: usize,
+    coarse_ny: usize,
+    coarse_nz: usize,
+    eff_step: f32,
+    side_a_atoms: &[(Vec3, f32, AtomIdx)],
+    side_b_atoms: &[(Vec3, f32, AtomIdx)],
+    void_max_gap_a: f32,
+    probe_radius_a: f32,
+) {
+    if buried_components.is_empty() {
+        return;
     }
 
-    components
+    let coarse_stride_y = coarse_nz;
+    let coarse_stride_x = coarse_ny * coarse_nz;
+
+    let comp_bounds = |comp: &[(usize, usize, usize)]| -> (Vec3, Vec3) {
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &(ix, iy, iz) in comp {
+            let p = coarse_min_pt + Vec3::new(ix as f32, iy as f32, iz as f32) * coarse_step;
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        (lo, hi)
+    };
+
+    // Helper: tests on a local fine sub-grid whether `seeds_a` can reach any point in `seeds_b`.
+    let connects_fine = |seeds_a: &[(usize, usize, usize)], seeds_b: &[(usize, usize, usize)]| -> bool {
+        let (lo_a, hi_a) = comp_bounds(seeds_a);
+        let (lo_b, hi_b) = comp_bounds(seeds_b);
+        let pad = probe_radius_a + coarse_step * 2.0;
+        let local_min = lo_a.min(lo_b) - Vec3::splat(pad);
+        let local_max = hi_a.max(hi_b) + Vec3::splat(pad);
+        let span = local_max - local_min;
+        let max_span = span.x.max(span.y).max(span.z);
+        let local_step = eff_step.max(max_span / 92.0);
+        let inv_step = 1.0 / local_step;
+
+        let nx = ((span.x * inv_step).ceil() as usize + 1).max(4);
+        let ny = ((span.y * inv_step).ceil() as usize + 1).max(4);
+        let nz = ((span.z * inv_step).ceil() as usize + 1).max(4);
+        let total = nx * ny * nz;
+        let stride_y = nz;
+        let stride_x = ny * nz;
+
+        let mut phi_a = vec![f32::INFINITY; total];
+        let mut phi_b = vec![f32::INFINITY; total];
+        let mut dummy_atom = vec![AtomIdx(0); total];
+        let mut dummy_dist = vec![f32::INFINITY; total];
+        let reach = void_max_gap_a + probe_radius_a + local_step * 2.0;
+
+        splat_atoms_onto_grid(
+            side_a_atoms, local_min, nx, ny, nz, local_step, reach,
+            &mut phi_a, &mut dummy_atom, &mut dummy_dist,
+        );
+        splat_atoms_onto_grid(
+            side_b_atoms, local_min, nx, ny, nz, local_step, reach,
+            &mut phi_b, &mut dummy_atom, &mut dummy_dist,
+        );
+
+        let mut passable = vec![false; total];
+        for g in 0..total {
+            if phi_a[g].min(phi_b[g]) >= probe_radius_a {
+                passable[g] = true;
+            }
+        }
+
+        let to_local = |&(cx, cy, cz): &(usize, usize, usize)| -> usize {
+            let p = coarse_min_pt + Vec3::new(cx as f32, cy as f32, cz as f32) * coarse_step;
+            let lx = (((p.x - local_min.x) * inv_step).round() as isize).clamp(0, nx as isize - 1) as usize;
+            let ly = (((p.y - local_min.y) * inv_step).round() as isize).clamp(0, ny as isize - 1) as usize;
+            let lz = (((p.z - local_min.z) * inv_step).round() as isize).clamp(0, nz as isize - 1) as usize;
+            lx * stride_x + ly * stride_y + lz
+        };
+
+        let mut seed_mask = vec![false; total];
+        for s in seeds_a {
+            seed_mask[to_local(s)] = true;
+        }
+        let reachable = flood_fill_grid3(&passable, &seed_mask, nx, ny, nz);
+        seeds_b.iter().any(|s| reachable[to_local(s)])
+    };
+
+    // 1. Merge pairs of buried components whose bounding boxes are within 2 coarse steps
+    //    and are connected at `eff_step`.
+    let n = buried_components.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |parent: &mut [usize], mut x: usize| -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    let bounds: Vec<(Vec3, Vec3)> = buried_components.iter().map(|c| comp_bounds(c)).collect();
+    let gap_tol = coarse_step * 2.5;
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let ri = find(&mut parent, i);
+            let rj = find(&mut parent, j);
+            if ri == rj {
+                continue;
+            }
+            let (lo_i, hi_i) = bounds[i];
+            let (lo_j, hi_j) = bounds[j];
+            let close = hi_i.x + gap_tol >= lo_j.x && hi_j.x + gap_tol >= lo_i.x
+                && hi_i.y + gap_tol >= lo_j.y && hi_j.y + gap_tol >= lo_i.y
+                && hi_i.z + gap_tol >= lo_j.z && hi_j.z + gap_tol >= lo_i.z;
+            if close && connects_fine(&buried_components[i], &buried_components[j]) {
+                parent[rj] = ri;
+            }
+        }
+    }
+
+    let mut merged: Vec<Vec<(usize, usize, usize)>> = Vec::new();
+    let mut root_to_idx = vec![usize::MAX; n];
+    for i in 0..n {
+        let r = find(&mut parent, i);
+        if root_to_idx[r] == usize::MAX {
+            root_to_idx[r] = merged.len();
+            merged.push(std::mem::take(&mut buried_components[i]));
+        } else {
+            let dst = root_to_idx[r];
+            merged[dst].extend(std::mem::take(&mut buried_components[i]));
+        }
+    }
+
+    // 2. Promote any merged buried component that connects at `eff_step` to nearby solvent-reachable voxels.
+    let mut kept_buried = Vec::with_capacity(merged.len());
+    for comp in merged {
+        let (lo, hi) = comp_bounds(&comp);
+        let ix0 = (((lo.x - coarse_min_pt.x) / coarse_step).floor() as isize - 2).max(0) as usize;
+        let ix1 = (((hi.x - coarse_min_pt.x) / coarse_step).ceil() as isize + 2).min(coarse_nx as isize - 1) as usize;
+        let iy0 = (((lo.y - coarse_min_pt.y) / coarse_step).floor() as isize - 2).max(0) as usize;
+        let iy1 = (((hi.y - coarse_min_pt.y) / coarse_step).ceil() as isize + 2).min(coarse_ny as isize - 1) as usize;
+        let iz0 = (((lo.z - coarse_min_pt.z) / coarse_step).floor() as isize - 2).max(0) as usize;
+        let iz1 = (((hi.z - coarse_min_pt.z) / coarse_step).ceil() as isize + 2).min(coarse_nz as isize - 1) as usize;
+
+        let mut solvent_seeds = Vec::new();
+        for ix in ix0..=ix1 {
+            for iy in iy0..=iy1 {
+                for iz in iz0..=iz1 {
+                    let g = ix * coarse_stride_x + iy * coarse_stride_y + iz;
+                    if solvent_reachable[g] {
+                        solvent_seeds.push((ix, iy, iz));
+                    }
+                }
+            }
+        }
+
+        if !solvent_seeds.is_empty() && connects_fine(&comp, &solvent_seeds) {
+            for &(ix, iy, iz) in &comp {
+                let g = ix * coarse_stride_x + iy * coarse_stride_y + iz;
+                is_buried_center[g] = false;
+                is_channel_center[g] = true;
+            }
+            channel_components.push(comp);
+        } else {
+            kept_buried.push(comp);
+        }
+    }
+    *buried_components = kept_buried;
 }
 
 /// Refines a single coarse cavity component on a local sub-grid of spacing `eff_step`.
@@ -668,6 +769,10 @@ fn refine_and_mesh_component(
     coarse_centers: &[(usize, usize, usize)],
     coarse_min_pt: Vec3,
     coarse_step: f32,
+    coarse_nx: usize,
+    coarse_ny: usize,
+    coarse_nz: usize,
+    forbidden_coarse: &[bool],
     eff_step: f32,
     side_a_atoms: &[(Vec3, f32, AtomIdx)],
     side_b_atoms: &[(Vec3, f32, AtomIdx)],
@@ -731,12 +836,32 @@ fn refine_and_mesh_component(
         &mut best_dist_grid,
     );
 
+    let inv_coarse_step = 1.0 / coarse_step;
+    let coarse_stride_y = coarse_nz;
+    let coarse_stride_x = coarse_ny * coarse_nz;
     let mut passable = vec![false; total];
-    for g in 0..total {
-        let d_complex = phi_a[g].min(phi_b[g]);
-        let d_max = phi_a[g].max(phi_b[g]);
-        if d_complex >= probe_radius_a && d_max <= void_max_gap_a {
-            passable[g] = true;
+    for ix in 0..nx {
+        let px = local_min.x + ix as f32 * local_step;
+        let cix = (((px - coarse_min_pt.x) * inv_coarse_step).round() as isize)
+            .clamp(0, coarse_nx as isize - 1) as usize;
+        for iy in 0..ny {
+            let py = local_min.y + iy as f32 * local_step;
+            let ciy = (((py - coarse_min_pt.y) * inv_coarse_step).round() as isize)
+                .clamp(0, coarse_ny as isize - 1) as usize;
+            for iz in 0..nz {
+                let g = ix * stride_x + iy * stride_y + iz;
+                let d_complex = phi_a[g].min(phi_b[g]);
+                let d_max = phi_a[g].max(phi_b[g]);
+                if d_complex >= probe_radius_a && d_max <= void_max_gap_a {
+                    let pz = local_min.z + iz as f32 * local_step;
+                    let ciz = (((pz - coarse_min_pt.z) * inv_coarse_step).round() as isize)
+                        .clamp(0, coarse_nz as isize - 1) as usize;
+                    let cg = cix * coarse_stride_x + ciy * coarse_stride_y + ciz;
+                    if !forbidden_coarse[cg] {
+                        passable[g] = true;
+                    }
+                }
+            }
         }
     }
 
@@ -749,7 +874,7 @@ fn refine_and_mesh_component(
         seed[lx * stride_x + ly * stride_y + lz] = true;
     }
 
-    let reachable = flood_fill_solvent_connectivity(&passable, &seed, nx, ny, nz);
+    let reachable = flood_fill_grid3(&passable, &seed, nx, ny, nz);
     let mut refined_centers = Vec::new();
     let mut max_internal_radius_a = 0.0_f32;
     for ix in 0..nx {
@@ -810,11 +935,11 @@ impl PartialOrd for BottleneckState {
     }
 }
 
-/// Computes the widest-path bottleneck radius (Å) from `exterior_seed` to every grid voxel.
+/// Computes the widest-path bottleneck radius (Å) from `bulk_solvent_seed` to every grid voxel.
 fn compute_bottleneck_radii(
     phi_a: &[f32],
     phi_b: &[f32],
-    exterior_seed: &[bool],
+    bulk_solvent_seed: &[bool],
     nx: usize,
     ny: usize,
     nz: usize,
@@ -826,7 +951,7 @@ fn compute_bottleneck_radii(
     let mut heap = BinaryHeap::new();
 
     for g in 0..total {
-        if exterior_seed[g] {
+        if bulk_solvent_seed[g] {
             let r = phi_a[g].min(phi_b[g]).max(0.0);
             if r > 0.0 {
                 best[g] = r;
