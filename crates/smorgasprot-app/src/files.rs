@@ -115,14 +115,6 @@ pub mod dialogs {
             .save_file()
     }
 
-    pub fn pick_html_save() -> Option<PathBuf> {
-        rfd::FileDialog::new()
-            .set_title("Export HTML Report")
-            .add_filter("HTML", &["html"])
-            .set_file_name("viewer.html")
-            .save_file()
-    }
-
     pub fn pick_png_save(default_name: &str) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title("Export Viewport PNG")

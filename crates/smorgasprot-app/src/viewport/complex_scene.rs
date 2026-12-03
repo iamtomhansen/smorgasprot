@@ -19,9 +19,9 @@ use crate::state::{
 use crate::style::{Palette, lenses, palette, sizing};
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
 use glam::Vec3;
-use smorgasprot_core::surface::{GeodesicPreset, unit_geodesic_sphere};
+use smorgasprot_core::geometry::{GeodesicPreset, unit_geodesic_sphere};
 use smorgasprot_core::InterfaceSide;
-use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::SecStruct;
 
 /// Fixed world-space light direction for Lambert shading (not normalized; matches the HTML viewer).

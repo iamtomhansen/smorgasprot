@@ -28,7 +28,7 @@ pub use uv_mesh::*;
 pub use crate::mesh::{compute_mesh_volume_a3, mesh_volume_area_centroid};
 
 use crate::structure::Structure;
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 
 crate::param_group! {
     /// Derived interface void/envelope geometry parameters.

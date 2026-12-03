@@ -14,7 +14,7 @@ pub use crate::interface::GeometryParams;
 pub use crate::physics::ContactParams;
 pub use crate::sasa::SasaParams;
 pub use crate::structure::DsspParams;
-pub use crate::surface::SurfaceParams;
+pub use crate::mesh::SurfaceParams;
 
 /// Default value of a parameter, matching its scalar type.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -32,10 +32,9 @@
 use super::GeometryParams;
 use super::definition::InterfaceSide;
 use crate::geometry::{connected_components_grid3, flood_fill_grid3};
-use crate::isosurface::{extract_dual_surface_net, mesh_volume_area_centroid};
+use crate::mesh::{SurfaceMesh, extract_dual_surface_net, mesh_volume_area_centroid};
 use super::model::AtomNode;
 use crate::structure::{Structure, AtomIdx};
-use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

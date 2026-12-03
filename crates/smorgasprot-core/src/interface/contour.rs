@@ -27,7 +27,7 @@
 
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ContourLoop, ProjectionPlane, ResidueTerritory};
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 use std::f32::consts::PI;
 
 use crate::geometry::{

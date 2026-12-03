@@ -9,9 +9,9 @@ use crate::state::{
 use crate::style::{Palette, lenses, sizing};
 use egui::Color32;
 use glam::Vec3;
-use smorgasprot_core::surface::{GeodesicPreset, unit_geodesic_sphere};
+use smorgasprot_core::geometry::{GeodesicPreset, unit_geodesic_sphere};
 use smorgasprot_core::InterfaceSide;
-use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::{BondKind, BondOrder, Structure};
 
 pub struct ChainBallStickMeshes {

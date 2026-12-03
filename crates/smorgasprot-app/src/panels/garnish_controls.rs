@@ -11,7 +11,7 @@ use crate::state::{
     UiState,
 };
 use egui::{ComboBox, RichText, Slider, Ui};
-use smorgasprot_core::surface::SurfaceParams;
+use smorgasprot_core::mesh::SurfaceParams;
 
 /// Pause after the last surface parameter edit before triggering a full 3D remesh (s).
 const SURFACE_REMESH_DEBOUNCE_S: f64 = 0.2;

@@ -23,7 +23,7 @@ use super::definition::{InterfacePartition, InterfaceSide};
 use super::model::AtomNode;
 use crate::geometry::SpatialGrid3D;
 use crate::structure::Structure;
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 use glam::Vec3;
 
 /// Extracts the 3D SideA and SideB interface contact envelope meshes by duplicating in-place

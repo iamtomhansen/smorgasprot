@@ -3,7 +3,7 @@
 use crate::state::{CartoonParams, CartoonQuality};
 use egui::Color32;
 use glam::Vec3;
-use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::SecStruct;
 
 /// Per-residue input sample along a polypeptide chain's Cα trace.

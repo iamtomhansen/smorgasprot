@@ -15,7 +15,7 @@
 
 use super::definition::InterfaceSide;
 use crate::structure::{ChainName, AtomIdx, ResidueIdx};
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 pub use crate::contacts::EdgeKind;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};

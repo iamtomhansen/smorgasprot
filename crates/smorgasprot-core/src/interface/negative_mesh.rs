@@ -24,10 +24,9 @@
 
 use super::GeometryParams;
 use super::definition::InterfaceSide;
-use crate::isosurface::extract_dual_surface_net;
+use crate::mesh::{SurfaceMesh, extract_dual_surface_net};
 use super::model::AtomNode;
 use crate::structure::{Structure, AtomIdx};
-use crate::isosurface::SurfaceMesh;
 use glam::Vec3;
 
 /// Quadratic polynomial smooth-minimum of two signed distances `a` and `b` with blending radius

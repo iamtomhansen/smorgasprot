@@ -1,13 +1,12 @@
 # Architecture
 
-Two-crate Rust workspace. `smorgasprot-core` is the analysis engine: pure data in, pure data out, no UI dependencies. `smorgasprot-app` is the egui GUI for native desktop and (soon) WASM, plus the frozen HTML exporter. A bare `cargo run` launches the app (`default-members`).
+Two-crate Rust workspace. `smorgasprot-core` is the analysis engine: pure data in, pure data out, no UI dependencies. `smorgasprot-app` is the egui GUI for native desktop and WASM. A bare `cargo run` launches the app (`default-members`).
 
 ```
 smorgasprot/
 ├── design.md                 Vision and doc map
 ├── docs/                     This folder
 ├── examples/                 13AJ.smorg (the bundled example session, embedded in both builds) and its source 13AJ.cif.gz
-├── viewer.html, js/          Legacy JS viewer (frozen; superseded by export/template.html)
 └── crates/
     ├── smorgasprot-core/src/
     │   ├── parallel.rs           Order-preserving parallel loops (rayon natively, sequential on wasm)
@@ -54,13 +53,12 @@ smorgasprot/
     │   │   └── cavities.rs       Probe-accessible buried cavities and solvent channels
     │   └── minimize.rs           Placeholder
     └── smorgasprot-app/src/
-        ├── main.rs               Native CLI: load, then GUI / --export-html / --serve
+        ├── main.rs               Native CLI: load, then launch GUI
         ├── lib.rs                Module map and layering
         ├── app.rs                SmorgasprotApp: frame loop, panel layout, routes each Action group to its domain handler
         ├── camera.rs             Orbit camera, ViewAxis snapping
         ├── workspace.rs          Workspace: the open ViewerDatasets and which is active (handles WorkspaceAction; runs InterfaceAction builds as jobs and installs their results)
-        ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot — frozen JSON contract)
-        ├── render_policy.rs      Display defaults for a freshly loaded dataset (tessellation preset, face culling), as a pure function of atom count
+        ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot)
         ├── loader.rs             Load pipeline (parse → partition → map → meshes) for structures and sessions, the embedded example; handles LoadAction
         ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
         ├── files.rs              rfd dialogs, drag-and-drop, file-type detection
@@ -77,7 +75,7 @@ smorgasprot/
         ├── panels.rs             top_bar (with workspace tabs), status_bar, console, fetch_dialog, quit_dialog (native), about, busy_overlay (wasm), welcome, side_dock (sliding side panels with edge tabs), complex/interface controls, inspector, widgets
         │                         (panels/parameters.rs is drafted but not yet wired into panels.rs)
         ├── viewport.rs           Input, picking, right-click menu, scene dispatch; complex_scene, cartography_scene, gizmo, grid, scale_bar, draw_list, plane_space, ball_stick_mesh, cartoon_mesh
-        └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG), html.rs + template.html (frozen viewer), server.rs (--serve)
+        └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG)
 ```
 
 Modules use the `foo.rs` + `foo/` layout (no `mod.rs`). Within `smorgasprot-core`, dependencies flow strictly downward: `chemistry` & `geometry` → `structure` → `selection` → `contacts` / `physics` / `sasa` → `mesh` → `interface`.
@@ -198,11 +196,8 @@ button).
 | --- | --- | --- |
 | Preferences (`AppConfig`) | Working `AnalysisParams`, last `UiState` (incl. `ViewParams`), recent files | eframe storage (RON file natively, `localStorage` on web), auto-saved |
 | Session (`Session`, `*.smorg`) — live | Structure text, `AnalysisParams`, interface definitions, active interface, presentation settings, tab and per-tab cameras | Explicit File → Save Session / Open |
-| HTML report | `ViewerDataset[]` JSON in the frozen viewer template | File → Export |
 
 ## Targets
 
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
-- **HTML export**: `--export-html [out.html]` or File → Export. `ViewerDataset`'s JSON field names are a frozen contract with `template.html`.
-- **Live server**: `--serve` hosts the HTML report and recomputes on chain reassignment (`POST /api/recompute`).
 - **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the example session is embedded; Save Session downloads the file. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.

@@ -72,13 +72,10 @@ fn main() {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use smorgasprot_app::config::{AppConfig, StartupConfig};
-    use smorgasprot_app::export::{generate_viewer_html, server};
     use smorgasprot_app::loader::{self, DatasetSpec};
     use smorgasprot_app::state::RenderBackend;
     use smorgasprot_app::{SmorgasprotApp, dataset::ViewerDataset};
     use smorgasprot_core::AnalysisParams;
-use smorgasprot_core::structure::Structure;
-    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::process::ExitCode;
 
@@ -95,10 +92,6 @@ Options:
   -t, --group-b, --target      Chain for interface group B (default: C)
   -c, --config FILE            App config file (.ron)
       --reset-config           Overwrite the active config file with defaults before starting
-  -o, --out FILE.html          HTML output path (default: viewer.html)
-      --export-html [FILE]     Write the HTML report and exit (no GUI)
-      --headless               Same as --export-html
-      --serve                  Write the HTML report and serve it with live recompute on :7878
   -h, --help                   Show this help";
 
     /// Parsed command-line options.
@@ -108,9 +101,6 @@ Options:
         chain_b: Option<String>,
         config_path: Option<PathBuf>,
         reset_config: bool,
-        out_path: String,
-        export_only: bool,
-        serve: bool,
     }
 
     impl Args {
@@ -122,9 +112,6 @@ Options:
                 chain_b: None,
                 config_path: None,
                 reset_config: false,
-                out_path: "viewer.html".to_owned(),
-                export_only: false,
-                serve: false,
             };
             let mut it = std::env::args().skip(1).peekable();
             while let Some(arg) = it.next() {
@@ -136,18 +123,7 @@ Options:
                     "-t" | "--group-b" | "--target" => args.chain_b = Some(value(&arg)?),
                     "-c" | "--config" => args.config_path = Some(PathBuf::from(value(&arg)?)),
                     "--reset-config" => args.reset_config = true,
-                    "-o" | "--out" => args.out_path = value(&arg)?,
-                    "--export-html" => {
-                        args.export_only = true;
-                        // Optional path argument.
-                        if let Some(path) = it.next_if(|next| is_html(next)) {
-                            args.out_path = path;
-                        }
-                    }
-                    "--headless" => args.export_only = true,
-                    "--serve" => args.serve = true,
                     flag if flag.starts_with('-') => return Err(format!("Unknown option: {flag}")),
-                    path if is_html(path) => args.out_path = path.to_owned(),
                     path => args.input = Some(path.to_owned()),
                 }
             }
@@ -161,10 +137,6 @@ Options:
             let b = self.chain_b.as_deref().unwrap_or("C");
             vec![DatasetSpec::custom(path, a, b)]
         }
-    }
-
-    fn is_html(path: &str) -> bool {
-        path.ends_with(".html") || path.ends_with(".htm")
     }
 
     pub(super) fn main() -> ExitCode {
@@ -202,13 +174,8 @@ Options:
         }
 
         let specs = args.specs();
-        if specs.is_empty() && (args.export_only || args.serve) {
-            eprintln!("No structure given.\n\n{USAGE}");
-            return ExitCode::FAILURE;
-        }
-
-        let (datasets, complexes) = if args.input.is_none() && !args.export_only && !args.serve {
-            (Vec::new(), HashMap::new())
+        let datasets = if specs.is_empty() {
+            Vec::new()
         } else {
             match load_all(&specs, &loaded_cfg.config.analysis) {
                 Ok(loaded) => loaded,
@@ -219,12 +186,7 @@ Options:
             }
         };
 
-        let result = if args.export_only || args.serve {
-            export(&args, &datasets, complexes)
-        } else {
-            run_gui(datasets, loaded_cfg)
-        };
-        match result {
+        match run_gui(datasets, loaded_cfg) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("Error: {e}");
@@ -237,9 +199,8 @@ Options:
     fn load_all(
         specs: &[DatasetSpec],
         analysis: &AnalysisParams,
-    ) -> Result<(Vec<ViewerDataset>, HashMap<String, Structure>), String> {
+    ) -> Result<Vec<ViewerDataset>, String> {
         let mut datasets = Vec::with_capacity(specs.len());
-        let mut complexes = HashMap::new();
         for spec in specs {
             println!("Loading {} ...", spec.title);
             let loaded = loader::load(spec, analysis, &smorgasprot_app::jobs::CancelToken::default())?;
@@ -260,24 +221,9 @@ Options:
                 "  -> Relaxation reduced edge RMSE: {:.2} Å -> {:.2} Å | 2D overlaps: {} -> {}",
                 rmse_b, rmse_a, ov_b, ov_a
             );
-            complexes.insert(spec.id.clone(), loaded.complex);
             datasets.push(loaded.dataset);
         }
-        Ok((datasets, complexes))
-    }
-
-    /// Writes the HTML report and, with `--serve`, keeps serving it.
-    fn export(args: &Args, datasets: &[ViewerDataset], complexes: HashMap<String, Structure>) -> Result<(), String> {
-        let html = generate_viewer_html(datasets)?;
-        std::fs::write(&args.out_path, &html).map_err(|e| format!("Failed to write {}: {e}", args.out_path))?;
-        let abs = std::fs::canonicalize(&args.out_path).unwrap_or_else(|_| args.out_path.clone().into());
-        println!("\nGenerated interactive HTML5 Canvas viewer: {}", abs.display());
-        println!("Open in your browser: file://{}", abs.display());
-
-        if args.serve {
-            server::serve(server::DEFAULT_PORT, html, complexes)?;
-        }
-        Ok(())
+        Ok(datasets)
     }
 
     /// Opens the egui desktop window.

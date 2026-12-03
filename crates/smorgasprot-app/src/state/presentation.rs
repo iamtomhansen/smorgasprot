@@ -3,7 +3,7 @@
 use super::Choice;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
-use smorgasprot_core::surface::GeodesicPreset;
+use smorgasprot_core::geometry::GeodesicPreset;
 
 /// Default slate ink for optional ChimeraX-style silhouette borders.
 pub const DEFAULT_BORDER_COLOR: Color32 = Color32::from_rgb(30, 41, 59);

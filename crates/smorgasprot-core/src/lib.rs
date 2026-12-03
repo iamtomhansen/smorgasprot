@@ -17,9 +17,3 @@ pub mod structure;
 pub use interface::*;
 pub use params::AnalysisParams;
 pub use selection::AtomSelection;
-
-// Compatibility aliases for submodule paths.
-pub use interface::contour;
-pub use interface::projection2d;
-pub use mesh::isosurface;
-pub use mesh::molecular as surface;

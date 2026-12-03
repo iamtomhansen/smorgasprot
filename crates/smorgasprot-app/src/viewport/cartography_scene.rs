@@ -20,10 +20,10 @@ use crate::state::{
 use crate::style::{LabelColorLens, LabelPosition, LabelStyle, Palette, ScalarMetric, lenses, palette, sizing};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
 use glam::{Vec2, Vec3};
-use smorgasprot_core::projection2d::morph_sheet_with_strain;
+use smorgasprot_core::interface::projection2d::morph_sheet_with_strain;
 use smorgasprot_core::{AtomNode, AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory};
 use smorgasprot_core::structure::{AtomIdx, ResidueIdx};
-use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::mesh::SurfaceMesh;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 

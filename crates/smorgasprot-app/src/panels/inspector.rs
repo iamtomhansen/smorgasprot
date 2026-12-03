@@ -69,7 +69,7 @@ fn show_cartography_inspector(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) 
         && !iface.draw_geometry.sheet_mesh.vertices.is_empty()
     {
         section(ui, "Interface Sheet Strain", |ui| {
-            let morphed = smorgasprot_core::projection2d::morph_sheet_with_strain(
+            let morphed = smorgasprot_core::interface::projection2d::morph_sheet_with_strain(
                 &iface.draw_geometry.sheet_mesh,
                 &iface.sheet_flat_uv,
                 &iface.map.plane,

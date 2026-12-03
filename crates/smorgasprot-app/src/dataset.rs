@@ -5,20 +5,21 @@ use crate::state::SurfaceCulling;
 use glam::{Vec2, Vec3};
 use std::sync::Arc;
 use serde::Serialize;
-use smorgasprot_core::isosurface::SurfaceMesh;
+use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::{AtomIdx, ChainIdx, ChainName, Element, ResidueIdx, Structure};
 use smorgasprot_core::{
     AnalysisParams, AtomNode, AtomNodeIdx, InterfaceGeometry, InterfaceMap, InterfacePartition,
     InterfaceSide, ResidueTerritory, TerritoryIdx,
-    projection2d::FlatteningStats,
+    geometry::GeodesicPreset,
     interface::{
         CavityParams, ContourParams, InterfaceMeshParams, build_interface_cavities,
         build_interface_geometry, build_interface_sheet_mesh,
         auto_sasa_area_scale, compute_territory_contours,
         extract_interface_envelope_meshes,
+        projection2d::FlatteningStats,
     },
-    surface::{
-        GeodesicPreset, SurfaceParams, build_chain_surface_mesh_with_preset, compute_chain_explode_offsets,
+    mesh::{
+        SurfaceParams, build_chain_surface_mesh_with_preset, compute_chain_explode_offsets,
     },
 };
 
@@ -136,7 +137,7 @@ impl InterfaceViewData {
     ) -> Result<Self, String> {
         partition.recompute_membership(complex);
         let (map, stats, sheet_mesh) =
-            smorgasprot_core::projection2d::build_interface_map(complex, &partition, analysis_params)?;
+            smorgasprot_core::interface::projection2d::build_interface_map(complex, &partition, analysis_params)?;
         let draw_geometry = build_interface_geometry(
             complex,
             &partition,
@@ -148,7 +149,7 @@ impl InterfaceViewData {
         );
         let analysis_void_volume_a3 = draw_geometry.void_volume_a3;
         let sheet_flat_uv =
-            smorgasprot_core::projection2d::compute_sheet_flat_uv(&draw_geometry.sheet_mesh, &map.plane);
+            smorgasprot_core::interface::projection2d::compute_sheet_flat_uv(&draw_geometry.sheet_mesh, &map.plane);
         let half_buried_sasa_a2 = Self::half_buried_sasa(&map);
         let atom_meta = map.nodes.iter().map(|n| atom_meta(complex, n)).collect();
         Ok(Self {
@@ -181,7 +182,7 @@ impl InterfaceViewData {
     ) -> Result<(), String> {
         self.partition.recompute_membership(complex);
         let (map, stats, sheet_mesh) =
-            smorgasprot_core::projection2d::build_interface_map(complex, &self.partition, analysis_params)?;
+            smorgasprot_core::interface::projection2d::build_interface_map(complex, &self.partition, analysis_params)?;
         self.atom_meta = map.nodes.iter().map(|n| atom_meta(complex, n)).collect();
         self.half_buried_sasa_a2 = Self::half_buried_sasa(&map);
         self.map = map;
@@ -197,7 +198,7 @@ impl InterfaceViewData {
             &analysis_params.cavities,
         );
         self.analysis_void_volume_a3 = geometry.void_volume_a3;
-        self.sheet_flat_uv = smorgasprot_core::projection2d::compute_sheet_flat_uv(&geometry.sheet_mesh, &self.map.plane);
+        self.sheet_flat_uv = smorgasprot_core::interface::projection2d::compute_sheet_flat_uv(&geometry.sheet_mesh, &self.map.plane);
         self.draw_geometry = geometry;
         Ok(())
     }
@@ -564,7 +565,7 @@ impl ViewerDataset {
                 &iface.map.plane,
                 &self.draw_interface_mesh,
             );
-            iface.sheet_flat_uv = smorgasprot_core::projection2d::compute_sheet_flat_uv(
+            iface.sheet_flat_uv = smorgasprot_core::interface::projection2d::compute_sheet_flat_uv(
                 &iface.draw_geometry.sheet_mesh,
                 &iface.map.plane,
             );

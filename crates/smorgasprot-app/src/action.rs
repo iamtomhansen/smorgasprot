@@ -65,14 +65,12 @@ pub enum LoadAction {
     Files(Vec<InputFile>),
 }
 
-/// Writing the current view or report out of the app.
+/// Writing the current view out of the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExportAction {
     /// Capture and save the active viewport as a PNG image, with a transparent background or the
     /// viewport's own.
     Png { transparent: bool },
-    /// Write the standalone HTML report for all datasets.
-    Html,
 }
 
 /// App-wide preferences on disk.

@@ -76,7 +76,7 @@ use glam::{Vec2, Vec3};
 use super::definition::InterfaceSide;
 use super::model::{AtomNode, ProjectionPlane};
 use crate::structure::{Structure, AtomIdx};
-use crate::isosurface::SurfaceMesh;
+use crate::mesh::SurfaceMesh;
 
 crate::param_group! {
     #[desc = "How to build the sheet that marks the shape of the interface."]

@@ -38,11 +38,6 @@ pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut V
                 actions.push(Action::Export(ExportAction::Png { transparent: true }));
                 ui.close_menu();
             }
-            // Slated for future removal or refactor.
-            // if ui.button("Export Standalone HTML Report…").clicked() {
-            //     actions.push(Action::Export(ExportAction::Html));
-            //     ui.close_menu();
-            // }
 
             // Browsers own the tab lifecycle, so Quit is native-only.
             #[cfg(not(target_arch = "wasm32"))]
