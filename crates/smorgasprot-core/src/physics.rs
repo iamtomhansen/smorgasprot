@@ -34,7 +34,7 @@ use crate::structure::{
 };
 use crate::sasa::{SasaParams, compute_complex_sasa};
 use crate::geometry::SpatialGrid3D;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::contacts::h_bonds::is_hydrogen_bond_baker_hubbard;
 use crate::contacts::salt_bridges::is_salt_bridge;
@@ -384,10 +384,10 @@ pub fn extract_3d_interface_graph(
                 contour_mesh_3d_atoms: Vec::new(),
                 contour_mesh_3d_sheet: Vec::new(),
                 contour_triangles: Vec::new(),
-                label_center_uv: [0.0, 0.0],
-                label_center_3d: [0.0, 0.0, 0.0],
-                label_center_3d_sheet: [0.0, 0.0, 0.0],
-                local_uv_anchor: [0.0, 0.0],
+                label_center_uv: Vec2::ZERO,
+                label_center_3d: Vec3::ZERO,
+                label_center_3d_sheet: Vec3::ZERO,
+                local_uv_anchor: Vec2::ZERO,
             });
             t_idx
         });
@@ -407,8 +407,8 @@ pub fn extract_3d_interface_graph(
             buried_sasa_a2: sasa.buried_sasa_a2,
             aliphatic_score: aliphatic_scores[a_idx],
             pos_3d: atom.pos_3d,
-            pos_uv_raw: [0.0, 0.0],
-            pos_uv: [0.0, 0.0],
+            pos_uv_raw: Vec2::ZERO,
+            pos_uv: Vec2::ZERO,
             is_unsatisfied_buried_polar: false,
             interactions: Vec::new(),
         });

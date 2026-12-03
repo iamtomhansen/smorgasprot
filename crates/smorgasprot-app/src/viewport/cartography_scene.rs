@@ -19,7 +19,7 @@ use crate::state::{
 };
 use crate::style::{LabelColorLens, LabelPosition, LabelStyle, Palette, ScalarMetric, lenses, palette, sizing};
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, vec2};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use smorgasprot_core::projection2d::morph_sheet_with_strain;
 use smorgasprot_core::{AtomNode, AtomNodeIdx, InterfaceEdge, InterfaceSide, ResidueTerritory};
 use smorgasprot_core::structure::{AtomIdx, ResidueIdx};
@@ -164,12 +164,12 @@ impl<'a> Ctx<'a> {
     }
 
     /// Morphs a point into plane-local `(u, v, n)` under the current flatten/butterfly state.
-    fn morph_local(&self, world: [f32; 3], uv: [f32; 2], side: InterfaceSide) -> Vec3 {
-        self.frame.morph(world, uv, side, self.s.flatten.value, self.s.book.value)
+    fn morph_local(&self, world: [f32; 3], uv: Vec2, side: InterfaceSide) -> Vec3 {
+        self.frame.morph(world, uv.to_array(), side, self.s.flatten.value, self.s.book.value)
     }
 
     /// Morphs a point and projects it to screen `(position, depth)` (larger depth is nearer).
-    fn morph(&self, world: [f32; 3], uv: [f32; 2], side: InterfaceSide) -> (Pos2, f32) {
+    fn morph(&self, world: [f32; 3], uv: Vec2, side: InterfaceSide) -> (Pos2, f32) {
         self.camera.project(self.morph_local(world, uv, side), self.rect)
     }
 }
@@ -184,7 +184,7 @@ pub fn project_nodes(ds: &ViewerDataset, rect: Rect, s: &CartographyViewSettings
         .iter()
         .map(|n| {
             let uv = if s.use_relaxed_uv { n.pos_uv } else { n.pos_uv_raw };
-            let local = frame.morph(n.pos_3d.to_array(), uv, n.side, s.flatten.value, s.book.value);
+            let local = frame.morph(n.pos_3d.to_array(), uv.to_array(), n.side, s.flatten.value, s.book.value);
             s.camera.project(local, rect)
         })
         .collect()
@@ -942,7 +942,7 @@ fn for_each_backbone_chain(cx: &Ctx, mut emit: impl FnMut(&[Vec3], Color32, f32,
             .iter()
             .map(|&p| {
                 let local = cx.frame.to_local(p);
-                cx.morph_local(p, [local.x, local.y], side)
+                cx.morph_local(p, Vec2::new(local.x, local.y), side)
             })
             .collect();
         emit(&pts, cx.pal.sides.side_dark(side), fade * alpha * BACKBONE_ALPHA_SCALE, width);

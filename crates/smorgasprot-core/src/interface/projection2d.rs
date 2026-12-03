@@ -256,10 +256,10 @@ pub struct MorphedSheet {
 
 /// Computes geodesic-unrolled 2D `(u, v)` rest coordinates for every vertex of `sheet_mesh`
 /// using Dijkstra arc-lengths from the vertex closest to `plane.origin`.
-pub fn compute_sheet_flat_uv(sheet_mesh: &SurfaceMesh, plane: &ProjectionPlane) -> Vec<[f32; 2]> {
-    let origin = Vec3::from(plane.origin);
-    let axis_u = Vec3::from(plane.axis_u);
-    let axis_v = Vec3::from(plane.axis_v);
+pub fn compute_sheet_flat_uv(sheet_mesh: &SurfaceMesh, plane: &ProjectionPlane) -> Vec<Vec2> {
+    let origin = plane.origin;
+    let axis_u = plane.axis_u;
+    let axis_v = plane.axis_v;
     let flat_uv = |pos: Vec3| -> Vec2 {
         let rel = pos - origin;
         Vec2::new(rel.dot(axis_u), rel.dot(axis_v))
@@ -271,7 +271,7 @@ pub fn compute_sheet_flat_uv(sheet_mesh: &SurfaceMesh, plane: &ProjectionPlane) 
     }
     let vert_pos: Vec<Vec3> = sheet_mesh.vertices.iter().map(|&v| Vec3::from(v)).collect();
     if sheet_mesh.triangles.is_empty() {
-        return vert_pos.iter().map(|&p| flat_uv(p).to_array()).collect();
+        return vert_pos.iter().map(|&p| flat_uv(p)).collect();
     }
 
     // 1. Build 3D edge-weighted adjacency list on sheet_mesh.
@@ -326,12 +326,12 @@ pub fn compute_sheet_flat_uv(sheet_mesh: &SurfaceMesh, plane: &ProjectionPlane) 
             if geo_dist[vi].is_finite() {
                 let dir = (raw - seed_uv).normalize_or_zero();
                 if dir.length_squared() > 0.5 {
-                    (seed_uv + dir * geo_dist[vi]).to_array()
+                    seed_uv + dir * geo_dist[vi]
                 } else {
-                    raw.to_array()
+                    raw
                 }
             } else {
-                raw.to_array()
+                raw
             }
         })
         .collect()
@@ -342,7 +342,7 @@ pub fn compute_sheet_flat_uv(sheet_mesh: &SurfaceMesh, plane: &ProjectionPlane) 
 /// distortion/area diagnostics.
 pub fn morph_sheet_with_strain(
     sheet_mesh: &SurfaceMesh,
-    flat_uv: &[[f32; 2]],
+    flat_uv: &[Vec2],
     plane: &ProjectionPlane,
     flatten_t: f32,
     buried_sasa_a2: f32,
@@ -352,9 +352,9 @@ pub fn morph_sheet_with_strain(
         return MorphedSheet::default();
     }
 
-    let origin = Vec3::from(plane.origin);
-    let axis_u = Vec3::from(plane.axis_u);
-    let axis_v = Vec3::from(plane.axis_v);
+    let origin = plane.origin;
+    let axis_u = plane.axis_u;
+    let axis_v = plane.axis_v;
     let t = flatten_t.clamp(0.0, 1.0);
 
     // 1. Lerp vertices in world space toward their flat resting coordinates on `plane`.
@@ -362,8 +362,8 @@ pub fn morph_sheet_with_strain(
     let mut pos_t = Vec::with_capacity(n_verts);
     for (i, &v) in sheet_mesh.vertices.iter().enumerate() {
         let p3 = Vec3::from(v);
-        let [u, v_coord] = flat_uv[i];
-        let p_flat = origin + u * axis_u + v_coord * axis_v;
+        let uv = flat_uv[i];
+        let p_flat = origin + uv.x * axis_u + uv.y * axis_v;
         pos_3d.push(p3);
         pos_t.push(p3.lerp(p_flat, t));
     }
@@ -463,10 +463,10 @@ fn project_atoms_onto_manifold(
     nodes: &mut [AtomNode],
     plane: &ProjectionPlane,
     sheet_mesh: &SurfaceMesh,
-) -> (Vec<Vec2>, Vec<[f32; 2]>) {
-    let origin = Vec3::from(plane.origin);
-    let axis_u = Vec3::from(plane.axis_u);
-    let axis_v = Vec3::from(plane.axis_v);
+) -> (Vec<Vec2>, Vec<Vec2>) {
+    let origin = plane.origin;
+    let axis_u = plane.axis_u;
+    let axis_v = plane.axis_v;
 
     let flat_uv = |pos: Vec3| -> Vec2 {
         let rel = pos - origin;
@@ -477,9 +477,9 @@ fn project_atoms_onto_manifold(
         let initial_uv = nodes
             .iter_mut()
             .map(|node| {
-                let uv = flat_uv(Vec3::from(node.pos_3d));
-                node.pos_uv_raw = uv.to_array();
-                node.pos_uv = node.pos_uv_raw;
+                let uv = flat_uv(node.pos_3d);
+                node.pos_uv_raw = uv;
+                node.pos_uv = uv;
                 uv
             })
             .collect();
@@ -492,16 +492,16 @@ fn project_atoms_onto_manifold(
     let initial_uv = nodes
         .iter_mut()
         .map(|node| {
-            let pos = Vec3::from(node.pos_3d);
+            let pos = node.pos_3d;
             let best_v = vert_pos
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| a.distance_squared(pos).total_cmp(&b.distance_squared(pos)))
                 .map(|(vi, _)| vi);
 
-            let uv = best_v.map_or_else(|| flat_uv(pos), |vi| Vec2::from(sheet_uv[vi]));
-            node.pos_uv_raw = uv.to_array();
-            node.pos_uv = node.pos_uv_raw;
+            let uv = best_v.map_or_else(|| flat_uv(pos), |vi| sheet_uv[vi]);
+            node.pos_uv_raw = uv;
+            node.pos_uv = uv;
             uv
         })
         .collect();
@@ -519,7 +519,7 @@ fn compute_projection_plane(nodes: &[AtomNode]) -> ProjectionPlane {
     let mut side_b_count = 0usize;
 
     for n in nodes {
-        let p = Vec3::from(n.pos_3d);
+        let p = n.pos_3d;
         let w = n.buried_sasa_a2 + 1.0;
         weighted_sum += w * p;
         total_w += w;
@@ -544,7 +544,7 @@ fn compute_projection_plane(nodes: &[AtomNode]) -> ProjectionPlane {
 
     let mut cov = [[0.0_f32; 3]; 3];
     for n in nodes {
-        let d = Vec3::from(n.pos_3d) - origin;
+        let d = n.pos_3d - origin;
         let w = n.buried_sasa_a2 + 1.0;
         let arr = d.to_array();
         for r in 0..3 {
@@ -580,12 +580,7 @@ fn compute_projection_plane(nodes: &[AtomNode]) -> ProjectionPlane {
         axis_v = -axis_v;
     }
 
-    ProjectionPlane {
-        origin: origin.to_array(),
-        axis_u: axis_u.to_array(),
-        axis_v: axis_v.to_array(),
-        normal: normal.to_array(),
-    }
+    ProjectionPlane { origin, axis_u, axis_v, normal }
 }
 
 /// Analytic 3x3 symmetric Jacobi eigenvalue solver.
@@ -779,7 +774,7 @@ fn relax_interface_uv(
     }
 
     for (i, node) in nodes.iter_mut().enumerate() {
-        node.pos_uv = pos[i].to_array();
+        node.pos_uv = pos[i];
     }
 }
 
@@ -791,8 +786,8 @@ pub fn compute_intra_edge_rmse_2d(nodes: &[AtomNode], edges: &[InterfaceEdge]) -
         if e.is_cross_interface {
             continue;
         }
-        let pa = Vec2::from(nodes[e.a.0 as usize].pos_uv);
-        let pb = Vec2::from(nodes[e.b.0 as usize].pos_uv);
+        let pa = nodes[e.a.0 as usize].pos_uv;
+        let pb = nodes[e.b.0 as usize].pos_uv;
         let err = pa.distance(pb) - e.dist_3d_a;
         sum_sq += err * err;
         count += 1;
@@ -820,12 +815,12 @@ pub fn compute_intra_edge_rmse_at_t(
         }
         let na = &nodes[e.a.0 as usize];
         let nb = &nodes[e.b.0 as usize];
-        let pa = Vec3::from(interpolate_atom_position(
-            na.pos_3d.to_array(), na.pos_uv, na.side, plane, flatten_t, 0.0, 0.0,
-        ));
-        let pb = Vec3::from(interpolate_atom_position(
-            nb.pos_3d.to_array(), nb.pos_uv, nb.side, plane, flatten_t, 0.0, 0.0,
-        ));
+        let pa = interpolate_atom_position(
+            na.pos_3d, na.pos_uv, na.side, plane, flatten_t, 0.0, 0.0,
+        );
+        let pb = interpolate_atom_position(
+            nb.pos_3d, nb.pos_uv, nb.side, plane, flatten_t, 0.0, 0.0,
+        );
         let err = pa.distance(pb) - e.dist_3d_a;
         sum_sq += err * err;
         count += 1;
@@ -842,12 +837,12 @@ fn count_same_side_overlaps(nodes: &[AtomNode], min_dist: f32) -> usize {
     let mut count = 0;
     let min_d2 = min_dist * min_dist;
     for i in 0..nodes.len() {
-        let pi = Vec2::from(nodes[i].pos_uv);
+        let pi = nodes[i].pos_uv;
         for j in (i + 1)..nodes.len() {
             if nodes[i].side != nodes[j].side || nodes[i].territory == nodes[j].territory {
                 continue;
             }
-            let pj = Vec2::from(nodes[j].pos_uv);
+            let pj = nodes[j].pos_uv;
             if pi.distance_squared(pj) < min_d2 {
                 count += 1;
             }
@@ -864,35 +859,27 @@ fn count_same_side_overlaps(nodes: &[AtomNode], min_dist: f32) -> usize {
 /// - `flatten_t`: `0.0` (true 3D) -> `0.5` (3D bas-relief) -> `1.0` (flat 2D sheet)
 /// - `book_theta`: `0.0` (overlaid) -> `1.0` (180-degree open-book butterfly)
 pub fn interpolate_atom_position(
-    pos_3d: [f32; 3],
-    pos_uv: [f32; 2],
+    pos_3d: Vec3,
+    pos_uv: Vec2,
     side: InterfaceSide,
     plane: &ProjectionPlane,
     flatten_t: f32,
     book_theta: f32,
     hinge_u: f32,
-) -> [f32; 3] {
-    let p3 = Vec3::from(pos_3d);
-    let origin = Vec3::from(plane.origin);
-    let axis_u = Vec3::from(plane.axis_u);
-    let axis_v = Vec3::from(plane.axis_v);
-    let normal = Vec3::from(plane.normal);
-
-    let (u, v) = (pos_uv[0], pos_uv[1]);
+) -> Vec3 {
     let sheet_offset = 0.05_f32;
 
     let p_flat = match side {
-        InterfaceSide::SideA => origin + u * axis_u + v * axis_v + sheet_offset * normal,
+        InterfaceSide::SideA => plane.origin + pos_uv.x * plane.axis_u + pos_uv.y * plane.axis_v + sheet_offset * plane.normal,
         InterfaceSide::SideB => {
             let phi = book_theta.clamp(0.0, 1.0) * std::f32::consts::PI;
-            let du = u - hinge_u;
+            let du = pos_uv.x - hinge_u;
             let u_rot = hinge_u + du * phi.cos();
             let n_rot = -du * phi.sin() - sheet_offset * phi.cos();
-            origin + u_rot * axis_u + v * axis_v + n_rot * normal
+            plane.origin + u_rot * plane.axis_u + pos_uv.y * plane.axis_v + n_rot * plane.normal
         }
-        InterfaceSide::None => p3,
+        InterfaceSide::None => pos_3d,
     };
 
-    let t = flatten_t.clamp(0.0, 1.0);
-    p3.lerp(p_flat, t).to_array()
+    pos_3d.lerp(p_flat, flatten_t.clamp(0.0, 1.0))
 }

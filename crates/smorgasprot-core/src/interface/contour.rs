@@ -127,7 +127,7 @@ pub fn compute_territory_contours(
     territories: &mut [ResidueTerritory],
     nodes: &[AtomNode],
     plane: &ProjectionPlane,
-    mesh: Option<(&SurfaceMesh, &[[f32; 2]])>,
+    mesh: Option<(&SurfaceMesh, &[Vec2])>,
     params: &ContourParams,
 ) {
     let n_terr = territories.len();
@@ -343,20 +343,20 @@ pub fn compute_territory_contours(
         };
 
         // Drape both to atomic centers (blend = 0.0) and onto the curved uv_mesh sheet (blend = 1.0).
-        let drape_atoms = |uv: Vec2| -> [f32; 3] {
-            drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params).to_array()
+        let drape_atoms = |uv: Vec2| -> Vec3 {
+            drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params)
         };
-        let drape_sheet = |uv: Vec2| -> [f32; 3] {
+        let drape_sheet = |uv: Vec2| -> Vec3 {
             if let Some((sheet_mesh, sheet_uv)) = mesh {
                 let ref_3d = drape_uv_to_3d(uv, my_atoms, origin, axis_u, axis_v, params);
-                drape_uv_onto_sheet(uv, ref_3d, sheet_mesh, sheet_uv, side, plane_normal).to_array()
+                drape_uv_onto_sheet(uv, ref_3d, sheet_mesh, sheet_uv, side, plane_normal)
             } else {
                 drape_atoms(uv)
             }
         };
 
-        let mesh_3d_atoms: Vec<[f32; 3]> = mesh_uv.iter().map(|&uv| drape_atoms(uv)).collect();
-        let mesh_3d_sheet: Vec<[f32; 3]> = mesh_uv.iter().map(|&uv| drape_sheet(uv)).collect();
+        let mesh_3d_atoms: Vec<Vec3> = mesh_uv.iter().map(|&uv| drape_atoms(uv)).collect();
+        let mesh_3d_sheet: Vec<Vec3> = mesh_uv.iter().map(|&uv| drape_sheet(uv)).collect();
 
         let mut offset = 0;
         let contours = loops
@@ -365,7 +365,7 @@ pub fn compute_territory_contours(
                 let range = offset..offset + ring.len();
                 offset = range.end;
                 ContourLoop {
-                    uv: ring.iter().map(|v| v.to_array()).collect(),
+                    uv: ring.clone(),
                     atoms_3d: mesh_3d_atoms[range.clone()].to_vec(),
                     sheet_3d: mesh_3d_sheet[range].to_vec(),
                 }
@@ -376,13 +376,13 @@ pub fn compute_territory_contours(
             triangles,
             contours,
             contour_area_a2,
-            mesh_uv: mesh_uv.into_iter().map(|v| v.to_array()).collect(),
+            mesh_uv,
             mesh_3d_atoms,
             mesh_3d_sheet,
-            label_center_uv: best_poi_uv.to_array(),
+            label_center_uv: best_poi_uv,
             label_center_3d: drape_atoms(best_poi_uv),
             label_center_3d_sheet: drape_sheet(best_poi_uv),
-            local_uv_anchor: centroid.to_array(),
+            local_uv_anchor: centroid,
         })
     });
 
@@ -411,20 +411,20 @@ struct TerritoryShape {
     /// Territory area on the projection plane (Å²).
     contour_area_a2: f32,
     /// Mesh vertices in UV space.
-    mesh_uv: Vec<[f32; 2]>,
+    mesh_uv: Vec<Vec2>,
     /// 3D locations of the mesh vertices draped onto the atomic centers (blend = 0.0).
-    mesh_3d_atoms: Vec<[f32; 3]>,
+    mesh_3d_atoms: Vec<Vec3>,
     /// 3D locations of the mesh vertices draped onto the interface's UV mesh (blend = 1.0).
-    mesh_3d_sheet: Vec<[f32; 3]>,
+    mesh_3d_sheet: Vec<Vec3>,
     /// Pole-of-inaccessibility label center in UV space.
-    label_center_uv: [f32; 2],
+    label_center_uv: Vec2,
     /// Pole-of-inaccessibility label center draped onto the atomic centers (blend = 0.0).
-    label_center_3d: [f32; 3],
+    label_center_3d: Vec3,
     /// Pole-of-inaccessibility label center draped onto the interface's UV mesh (blend = 1.0).
-    label_center_3d_sheet: [f32; 3],
+    label_center_3d_sheet: Vec3,
     /// Local UV anchor for the territory, used to keep the contour's UV coordinates stable across
     /// small changes in the interface mesh.
-    local_uv_anchor: [f32; 2],
+    local_uv_anchor: Vec2,
 }
 
 /// One atom's share of its territory: its fitted disc clipped by the radical axis of every
@@ -900,7 +900,7 @@ fn drape_uv_onto_sheet(
     uv: Vec2,
     ref_3d: Vec3,
     sheet_mesh: &SurfaceMesh,
-    sheet_uv: &[[f32; 2]],
+    sheet_uv: &[Vec2],
     _side: InterfaceSide,
     _plane_normal: Vec3,
 ) -> Vec3 {

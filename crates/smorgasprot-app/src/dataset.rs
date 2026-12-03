@@ -2,6 +2,7 @@
 
 use crate::files::InputFile;
 use crate::state::SurfaceCulling;
+use glam::{Vec2, Vec3};
 use std::sync::Arc;
 use serde::Serialize;
 use smorgasprot_core::isosurface::SurfaceMesh;
@@ -115,7 +116,7 @@ pub struct InterfaceViewData {
     pub atom_meta: Vec<AtomMeta>,
     /// Geodesic-unrolled 2D `(u, v)` rest positions for `draw_geometry.sheet_mesh` vertices.
     #[serde(skip)]
-    pub sheet_flat_uv: Vec<[f32; 2]>,
+    pub sheet_flat_uv: Vec<Vec2>,
     /// Half-total buried SASA (`0.5 * Σ ΔSASA`, Å²) for comparison against sheet surface area.
     #[serde(skip)]
     pub half_buried_sasa_a2: f32,
@@ -373,7 +374,7 @@ impl ViewerDataset {
         let sum: f32 = self
             .chains
             .iter()
-            .map(|c| glam::Vec3::from(c.draw_explode_offset).length())
+            .map(|c| Vec3::from(c.draw_explode_offset).length())
             .sum();
         sum / (self.chains.len() as f32)
     }

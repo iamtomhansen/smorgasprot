@@ -17,7 +17,7 @@ use super::definition::InterfaceSide;
 use crate::structure::{ChainName, AtomIdx, ResidueIdx};
 use crate::isosurface::SurfaceMesh;
 pub use crate::contacts::EdgeKind;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// How far the open-book hinge is from the interface plane (in Å).
@@ -38,13 +38,13 @@ pub struct TerritoryIdx(pub u32);
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ProjectionPlane {
     /// Origin of the 2D projection plane in 3D space (center of the plane).
-    pub origin: [f32; 3],
+    pub origin: Vec3,
     /// Long axis of the 2D projection plane (u-axis) in 3D space.
-    pub axis_u: [f32; 3],
+    pub axis_u: Vec3,
     /// Short axis of the 2D projection plane (v-axis) in 3D space.
-    pub axis_v: [f32; 3],
+    pub axis_v: Vec3,
     /// Normal vector of the 2D projection plane in 3D space.
-    pub normal: [f32; 3],
+    pub normal: Vec3,
 }
 
 /// Extracted dual-side interface cartography (SideA + SideB patches).
@@ -63,7 +63,7 @@ pub struct InterfaceMap {
 impl InterfaceMap {
     /// Derived `u`-coordinate of the open-book butterfly hinge (`min_u - 3.5 Å`).
     pub fn hinge_u(&self) -> f32 {
-        let min_u = self.nodes.iter().map(|n| n.pos_uv[0]).fold(f32::INFINITY, f32::min);
+        let min_u = self.nodes.iter().map(|n| n.pos_uv.x).fold(f32::INFINITY, f32::min);
         if min_u.is_finite() { min_u - HINGE_OFFSET_A } else { -HINGE_OFFSET_A }
     }
 }
@@ -91,11 +91,11 @@ pub struct InterfaceGeometry {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct ContourLoop {
     /// Vertices `(u, v)` on `ProjectionPlane` (at `flatten_t = 1.0`).
-    pub uv: Vec<[f32; 2]>,
+    pub uv: Vec<Vec2>,
     /// Vertices draped through the residue's atomic centers (blend = 0.0).
-    pub atoms_3d: Vec<[f32; 3]>,
+    pub atoms_3d: Vec<Vec3>,
     /// Vertices draped onto the curved `uv_mesh` interface sheet (blend = 1.0).
-    pub sheet_3d: Vec<[f32; 3]>,
+    pub sheet_3d: Vec<Vec3>,
 }
 
 /// The bounded 2D/3D territory on the interface map corresponding to a single residue.
@@ -128,23 +128,23 @@ pub struct ResidueTerritory {
     /// Filled territory mesh 2D `(u, v)` vertices (every `contours` vertex in order, then interior
     /// Steiner points).
     #[serde(default)]
-    pub contour_mesh_uv: Vec<[f32; 2]>,
+    pub contour_mesh_uv: Vec<Vec2>,
     /// Filled territory mesh 3D vertices draped through atomic centers (1:1 with `contour_mesh_uv`).
     #[serde(default)]
-    pub contour_mesh_3d_atoms: Vec<[f32; 3]>,
+    pub contour_mesh_3d_atoms: Vec<Vec3>,
     /// Filled territory mesh 3D vertices draped onto `uv_mesh` (1:1 with `contour_mesh_uv`).
     #[serde(default)]
-    pub contour_mesh_3d_sheet: Vec<[f32; 3]>,
+    pub contour_mesh_3d_sheet: Vec<Vec3>,
     /// Triangulation indexing into `contour_mesh_*` for rendering the concave territory fill.
     pub contour_triangles: Vec<[u32; 3]>,
     /// Pole of inaccessibility in 2D `(u, v)` space for label placement (at `flatten_t = 1.0`).
-    pub label_center_uv: [f32; 2],
+    pub label_center_uv: Vec2,
     /// Pole of inaccessibility in 3D `(x, y, z)` space draped to atoms (blend = 0.0).
-    pub label_center_3d: [f32; 3],
+    pub label_center_3d: Vec3,
     /// Pole of inaccessibility in 3D `(x, y, z)` space draped to `uv_mesh` (blend = 1.0).
     #[serde(default)]
-    pub label_center_3d_sheet: [f32; 3],
-    pub local_uv_anchor: [f32; 2],
+    pub label_center_3d_sheet: Vec3,
+    pub local_uv_anchor: Vec2,
 }
 
 /// A single atom node in the interface map (serves both 2D and 3D spaces).
@@ -161,8 +161,8 @@ pub struct AtomNode {
     pub buried_sasa_a2: f32,
     pub aliphatic_score: f32,
     pub pos_3d: Vec3,
-    pub pos_uv_raw: [f32; 2],
-    pub pos_uv: [f32; 2],
+    pub pos_uv_raw: Vec2,
+    pub pos_uv: Vec2,
     pub is_unsatisfied_buried_polar: bool,
     /// All interactions (edges) between this atom and its neighbors, stored directly on the node for fast access.
     pub interactions: Vec<AtomInteraction>,

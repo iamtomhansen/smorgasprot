@@ -76,7 +76,7 @@ pub struct CavityRecord {
     /// for channels, `< probe_radius_a` for buried pockets).
     pub bottleneck_radius_a: f32,
     /// Centroid of this cavity (Å) in global coordinates.
-    pub centroid: [f32; 3],
+    pub centroid: Vec3,
 }
 
 /// Probe-accessible interfacial cavities partitioned into buried pockets and solvent channels.
@@ -497,7 +497,7 @@ pub fn build_interface_cavities(
                 worst_case_volume_error_a3: surface_area_a2 * worst_case_radial_error_a,
                 max_internal_radius_a,
                 bottleneck_radius_a,
-                centroid,
+                centroid: Vec3::from(centroid),
             });
 
             if is_buried {
