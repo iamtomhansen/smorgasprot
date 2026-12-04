@@ -39,10 +39,10 @@ There is a desktop binary for Linux, macOS, and Windows. You can also use it in 
 
 ## Documentation
 
-* [`docs/algorithms.md`](docs/algorithms.md) — Scientific methods, SASA, contact detection, cavity analysis, and 2D relaxation
-* [`docs/architecture.md`](docs/architecture.md) — Crate layout, rendering pipeline, and UI architecture
-* [`docs/visual_grammar.md`](docs/visual_grammar.md) — Visual encoding and cartographic conventions
-* [`docs/REFERENCES.md`](docs/REFERENCES.md) — Literature references
+* [`docs/algorithms.md`](docs/algorithms.md) - Scientific methods, SASA, contact detection, cavity analysis, and 2D relaxation
+* [`docs/architecture.md`](docs/architecture.md) - Crate layout, rendering pipeline, and UI architecture
+* [`docs/visual_grammar.md`](docs/visual_grammar.md) - Visual encoding and cartographic conventions
+* [`docs/REFERENCES.md`](docs/REFERENCES.md) - Literature references
 
 ## License
 
@@ -50,8 +50,6 @@ Dual-licensed under either of:
 
 * [MIT License](LICENSE-MIT)
 * [Apache License, Version 2.0](LICENSE-APACHE)
-
-at your option.
 
 ## Citing
 
