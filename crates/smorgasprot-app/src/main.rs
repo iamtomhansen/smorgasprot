@@ -226,6 +226,18 @@ Options:
         Ok(datasets)
     }
 
+    /// Decodes the embedded PNG logo into RGBA pixels for the OS window/taskbar icon.
+    fn load_app_icon() -> Option<egui::IconData> {
+        const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = decoder.read_info().ok()?;
+        let mut rgba = vec![0; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut rgba).ok()?;
+        rgba.truncate(info.buffer_size());
+        Some(egui::IconData { rgba, width: info.width, height: info.height })
+    }
+
     /// Opens the egui desktop window.
     fn run_gui(datasets: Vec<ViewerDataset>, loaded_cfg: StartupConfig) -> Result<(), String> {
         println!("\nLaunching SmörgåsProt desktop application (egui)...");
@@ -234,11 +246,15 @@ Options:
             RenderBackend::Auto | RenderBackend::Wgpu | RenderBackend::WgpuGl => eframe::Renderer::Wgpu,
             RenderBackend::Cpu => eframe::Renderer::Glow,
         };
+        let mut viewport = egui::ViewportBuilder::default()
+            .with_inner_size(GUI_SIZE)
+            .with_min_inner_size(GUI_MIN_SIZE)
+            .with_title("SmörgåsProt");
+        if let Some(icon) = load_app_icon() {
+            viewport = viewport.with_icon(std::sync::Arc::new(icon));
+        }
         let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size(GUI_SIZE)
-                .with_min_inner_size(GUI_MIN_SIZE)
-                .with_title("SmörgåsProt"),
+            viewport,
             // Custom scene meshes are not feathered by egui, so MSAA smooths their edges.
             multisampling: loaded_cfg.config.rendering.multisampling,
             renderer,

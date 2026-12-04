@@ -1,4 +1,4 @@
-# Smorgasprot: Interactive 3D/2D Protein Interface Cartography, Inspection & Engineering
+# SmörgåsProt: Interactive 3D/2D Protein Interface Cartography, Inspection & Engineering
 
 ## 1. Vision & Workflow
 

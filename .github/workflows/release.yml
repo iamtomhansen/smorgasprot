@@ -1,14 +1,19 @@
 name: Build Desktop Binaries
 
+# Triggered manually from the Actions tab (to produce downloadable test binaries)
+# or automatically whenever a GitHub Release is published (attaching archives to the release).
 on:
   workflow_dispatch:
   release:
     types: [published]
 
+# Write access to repository contents is required only so `action-gh-release`
+# can upload release assets when `github.event_name == 'release'`.
 permissions:
   contents: write
 
 env:
+  # Binary crate name produced by `cargo build --release --package smorgasprot-app`.
   BIN_NAME: smorgasprot-app
   CARGO_TERM_COLOR: always
 
@@ -17,6 +22,7 @@ jobs:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
+      # Let every platform finish even if one target fails, so we get full diagnostics.
       fail-fast: false
       matrix:
         include:
@@ -24,12 +30,14 @@ jobs:
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
+          # `macos-latest` tracks GitHub's current Apple Silicon runner and natively
+          # cross-compiles Intel (`x86_64-apple-darwin`) via rustup without a separate SDK.
           - name: macos-aarch64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             ext: ""
           - name: macos-x86_64
-            os: macos-14
+            os: macos-latest
             target: x86_64-apple-darwin
             ext: ""
           - name: windows-x86_64
@@ -40,6 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Native Linux builds of `eframe` / `winit` link against X11/Wayland/xkb headers.
       - name: Install Linux windowing dev libraries
         if: runner.os == 'Linux'
         run: |
@@ -58,6 +67,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Cache compiled crates per platform target so rebuilds take seconds instead of minutes.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -66,6 +76,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --package smorgasprot-app --target ${{ matrix.target }}
 
+      # Bundle the executable alongside README and dual-license files into a platform archive.
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -87,12 +98,15 @@ jobs:
           Compress-Archive -Path "$stage" -DestinationPath "${stage}.zip" -Force
           "ARCHIVE=${stage}.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # Always upload as a workflow artifact so manual test runs can be downloaded from Actions.
+      # `upload-artifact@v7` runs natively on Node.js 24 (no Node 20 deprecation warnings).
       - name: Upload test artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: smorgasprot-${{ matrix.name }}
           path: ${{ env.ARCHIVE }}
 
+      # When triggered by a published Release, also attach each platform archive to the release.
       - name: Attach archive to GitHub Release
         if: github.event_name == 'release'
         uses: softprops/action-gh-release@v2
