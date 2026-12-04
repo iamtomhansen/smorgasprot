@@ -18,7 +18,7 @@ This program aims to provide a full set of tools to analyze protein interfaces:
 
 ## Getting Started
 
-* **Web browser**: Try the WebAssembly build directly on GitHub Pages (no installation required). If you would like to (for some reason) run the web version locally, `web/serve.sh` compiles and runs the WASM release.
+* **Web browser**: Try the [WebAssembly build directly on GitHub Pages](https://iamtomhansen.github.io/smorgasprot) (no installation required). If you would like to (for some reason) run the web version locally, `web/serve.sh` compiles and runs the WASM release.
 * **Desktop binaries**: Pre-built executables for Linux (`x86_64`), macOS (Apple Silicon & Intel), and Windows (`x86_64`) are published on the [Releases](https://github.com/iamtomhansen/smorgasprot/releases) page.
 * **Build from source** (requires Rust 1.85+ / Edition 2024):
   ```bash

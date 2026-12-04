@@ -47,7 +47,7 @@ if [[ $profile == web-release ]]; then
         echo "warning: wasm-opt not found (binaryen); serving unoptimized wasm, unlike CI." >&2
     fi
 fi
-cp web/index.html "$out/"
+cp web/index.html assets/icon.svg assets/icon.png "$out/"
 
 echo "Serving $out at http://127.0.0.1:$port/ (append ?backend=webgl2 etc. to pick a backend)"
 exec python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$out"

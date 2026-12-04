@@ -1,8 +1,13 @@
 //! Entry point: native CLI/GUI runner and `wasm32` `eframe::WebRunner` (`WebGPU` + `WebGL2`).
+//! 
+//! The `main` function is defined twice: once for `wasm32` and once for native targets. The
+//! `wasm32` version is async and uses `eframe::WebRunner`, while the native version uses
+//! `eframe::run_native`.
 
-// const GUI_SIZE: [f32; 2] = [1400.0, 900.0];
-// const GUI_MIN_SIZE: [f32; 2] = [960.0, 600.0];
+// Hide the console window on Windows for release builds (debug builds keep it for stdout/stderr).
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+/// Desktop GUI runner. For web, see `target_arch = "wasm32"` below.
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
     native::main()
@@ -17,6 +22,7 @@ fn wgpu_options(backend: smorgasprot_app::state::RenderBackend) -> egui_wgpu::Wg
     egui_wgpu::WgpuConfiguration { wgpu_setup: setup.into(), ..Default::default() }
 }
 
+/// Web app runner using WebAssembly. For desktop, see main() above.
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use eframe::wasm_bindgen::JsCast as _;
@@ -71,6 +77,8 @@ fn main() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    //! Native desktop app bootstrap: CLI parsing, config loading, dataset loading, and `eframe::run_native`.
+
     use smorgasprot_app::config::{AppConfig, StartupConfig};
     use smorgasprot_app::loader::{self, DatasetSpec};
     use smorgasprot_app::state::RenderBackend;
@@ -82,7 +90,7 @@ mod native {
     const GUI_SIZE: [f32; 2] = [1400.0, 900.0];
     const GUI_MIN_SIZE: [f32; 2] = [960.0, 600.0];
     const USAGE: &str = "\
-Usage: cargo run -- [FILE.cif|FILE.pdb] [OPTIONS]
+Usage: smorgasprot [FILE.cif|FILE.pdb] [OPTIONS]
 
 Without a file, the app opens to its welcome screen.
 
@@ -92,6 +100,7 @@ Options:
   -t, --group-b, --target      Chain for interface group B (default: C)
   -c, --config FILE            App config file (.ron)
       --reset-config           Overwrite the active config file with defaults before starting
+  -v, -V, --version            Show version and exit
   -h, --help                   Show this help";
 
     /// Parsed command-line options.
@@ -103,9 +112,15 @@ Options:
         reset_config: bool,
     }
 
+    enum CliAction {
+        Run(Args),
+        Help,
+        Version,
+    }
+
     impl Args {
-        /// Parses `std::env::args`; `Ok(None)` means help was requested.
-        fn parse() -> Result<Option<Self>, String> {
+        /// Parses `std::env::args`.
+        fn parse() -> Result<CliAction, String> {
             let mut args = Self {
                 input: None,
                 chain_a: None,
@@ -117,7 +132,8 @@ Options:
             while let Some(arg) = it.next() {
                 let mut value = |flag: &str| it.next().ok_or_else(|| format!("{flag} requires a value"));
                 match arg.as_str() {
-                    "-h" | "--help" => return Ok(None),
+                    "-h" | "--help" => return Ok(CliAction::Help),
+                    "-v" | "-V" | "--version" => return Ok(CliAction::Version),
                     "-i" | "--cif" | "--pdb" => args.input = Some(value(&arg)?),
                     "-a" | "-b" | "--group-a" | "--binder" => args.chain_a = Some(value(&arg)?),
                     "-t" | "--group-b" | "--target" => args.chain_b = Some(value(&arg)?),
@@ -127,7 +143,7 @@ Options:
                     path => args.input = Some(path.to_owned()),
                 }
             }
-            Ok(Some(args))
+            Ok(CliAction::Run(args))
         }
 
         /// Datasets to load: the user's file, if given.
@@ -141,9 +157,13 @@ Options:
 
     pub(super) fn main() -> ExitCode {
         let args = match Args::parse() {
-            Ok(Some(args)) => args,
-            Ok(None) => {
+            Ok(CliAction::Run(args)) => args,
+            Ok(CliAction::Help) => {
                 println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            Ok(CliAction::Version) => {
+                println!("smorgasprot {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             Err(e) => {
@@ -228,14 +248,8 @@ Options:
 
     /// Decodes the embedded PNG logo into RGBA pixels for the OS window/taskbar icon.
     fn load_app_icon() -> Option<egui::IconData> {
-        const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
-        decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
-        let mut reader = decoder.read_info().ok()?;
-        let mut rgba = vec![0; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut rgba).ok()?;
-        rgba.truncate(info.buffer_size());
-        Some(egui::IconData { rgba, width: info.width, height: info.height })
+        let (rgba, width, height) = smorgasprot_app::icons::app_icon_rgba()?;
+        Some(egui::IconData { rgba, width, height })
     }
 
     /// Opens the egui desktop window.
@@ -247,6 +261,7 @@ Options:
             RenderBackend::Cpu => eframe::Renderer::Glow,
         };
         let mut viewport = egui::ViewportBuilder::default()
+            .with_app_id("smorgasprot")
             .with_inner_size(GUI_SIZE)
             .with_min_inner_size(GUI_MIN_SIZE)
             .with_title("SmörgåsProt");

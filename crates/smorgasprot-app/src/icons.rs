@@ -133,3 +133,28 @@ impl Widget for IconButton<'_> {
         response
     }
 }
+
+/// Decodes the embedded `assets/icon.png` into `(rgba, width, height)` pixels.
+pub fn app_icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(ICON_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    rgba.truncate(info.buffer_size());
+    Some((rgba, info.width, info.height))
+}
+
+/// Uploads the embedded app icon to egui once per context and returns a cached texture handle.
+pub fn app_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let key = egui::Id::new("smorgasprot_app_icon_tex");
+    if let Some(tex) = ctx.data_mut(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return Some(tex);
+    }
+    let (rgba, w, h) = app_icon_rgba()?;
+    let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    let tex = ctx.load_texture("smorgasprot_app_icon", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    Some(tex)
+}
