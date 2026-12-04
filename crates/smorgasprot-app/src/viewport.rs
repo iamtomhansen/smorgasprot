@@ -50,20 +50,38 @@ fn run_canvas(
     let gizmo_cap = gizmo_pointer.and_then(|p| gizmo::hit_test(rect, state.active_camera(), p));
     let pointer = response.hover_pos();
 
+    // Latch roll-ring dragging so the user can move the mouse freely anywhere once grabbed.
+    let roll_id = response.id.with("gizmo_roll_drag");
+    let was_rolling = ui.ctx().data_mut(|d| d.get_temp::<bool>(roll_id).unwrap_or(false));
+    let mut roll_dragging = was_rolling;
+    if show_gizmo && response.drag_started_by(PointerButton::Primary) && over_roll_ring {
+        roll_dragging = true;
+    } else if !response.dragged_by(PointerButton::Primary) {
+        roll_dragging = false;
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(roll_id, roll_dragging));
+
+    let free_camera = state.view_params.navigation.free_camera;
+
     // Gizmo roll ring or caps take precedence over main orbit navigation.
-    if response.dragged_by(PointerButton::Primary) && over_roll_ring {
-        if let Some(p) = pointer {
+    if roll_dragging {
+        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             gizmo::handle_roll_drag(rect, state.active_camera_mut(), p, response.drag_delta());
         }
-    } else if response.double_clicked() && over_roll_ring {
-        state.active_camera_mut().roll = 0.0;
-    } else if response.clicked()
-        && let Some(axis) = gizmo_cap
-    {
-        state.active_camera_mut().snap_to(axis);
     } else {
-        let nav = state.view_params.navigation.clone();
-        state.active_camera_mut().handle_input(ui, &response, flat_pan, &nav);
+        if was_rolling && free_camera {
+            state.active_camera_mut().bake_orientation();
+        }
+        if response.double_clicked() && over_roll_ring {
+            state.active_camera_mut().roll = 0.0;
+        } else if response.clicked()
+            && let Some(axis) = gizmo_cap
+        {
+            state.active_camera_mut().snap_to(axis, free_camera);
+        } else {
+            let nav = state.view_params.navigation.clone();
+            state.active_camera_mut().handle_input(ui, &response, flat_pan, &nav);
+        }
     }
 
     let frame = CanvasFrame {
@@ -73,7 +91,7 @@ fn run_canvas(
         pointer,
         over_gizmo,
         gizmo_cap,
-        over_roll_ring,
+        over_roll_ring: over_roll_ring || roll_dragging,
         show_gizmo,
         _marker: std::marker::PhantomData,
     };
@@ -91,7 +109,9 @@ fn run_canvas(
         );
     }
 
-    if frame.gizmo_cap.is_some() {
+    if roll_dragging {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    } else if frame.gizmo_cap.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     } else if frame.over_roll_ring {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
@@ -200,6 +220,8 @@ pub fn show_garnish(
 
 fn context_menu(ui: &mut Ui, state: &mut UiState) {
     let view = &mut state.view_params;
+    ui.checkbox(&mut view.navigation.free_camera, "Free camera");
+    ui.separator();
     ui.checkbox(&mut view.grid.show, "Show grid");
     ui.checkbox(&mut view.overlays.show_orientation, "Show orientation gizmo");
     ui.checkbox(&mut view.overlays.show_scale_bar, "Show scale bar");

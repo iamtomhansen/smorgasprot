@@ -64,6 +64,8 @@ pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut V
                 state.active_camera_mut().reset();
                 ui.close_menu();
             }
+            ui.checkbox(&mut state.view_params.navigation.free_camera, "Free Camera")
+                .on_hover_text("Re-orient the camera's internal up axis to the viewport after each drag");
             ui.separator();
             ui.checkbox(&mut state.dark_mode, "Dark Mode");
             ui.separator();

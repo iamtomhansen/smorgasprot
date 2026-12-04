@@ -235,8 +235,8 @@ param_group! {
     pub struct GridParams("grid", "Reference Grid") {
         /// Draw the tangent-plane reference grid.
         show: bool = true, "Show grid";
-        /// Half-width of the tangent-plane reference grid (Å).
-        grid_extent_a: f32 = 40.0, 0.0..=200.0, "Reference grid extent", "Å";
+        /// Extra margin drawn beyond the furthest visible atom along each axis (Å).
+        grid_margin_a: f32 = 10.0, 0.0..=100.0, "Reference grid margin", "Å";
         /// Reference grid spacing (Å).
         grid_step_a: f32 = 5.0, 1.0..=50.0, "Reference grid spacing", "Å";
         /// Opacity of the tangent-plane reference grid (`0` hides the grid).
@@ -282,9 +282,9 @@ impl GridParams {
         self.grid_step_a.max(0.5)
     }
 
-    /// Whether the grid draws at all: shown, and neither invisible nor empty.
+    /// Whether the grid draws at all: shown and non-transparent.
     pub fn visible(&self) -> bool {
-        self.show && self.alpha > 0.004 && self.grid_extent_a > 0.0
+        self.show && self.alpha > 0.004
     }
 }
 
@@ -377,6 +377,8 @@ param_group! {
 param_group! {
     /// Camera and pointer behavior.
     pub struct NavigationParams("navigation", "Navigation") {
+        /// Free 3D trackball-style camera (re-orients internal up axis to the viewport on drag release).
+        free_camera: bool = false, "Free 3D camera";
         /// Orbit speed (radians per dragged pixel).
         orbit_rad_per_px: f32 = 0.008, 0.001..=0.05, "Orbit speed", "rad/px";
         /// Zoom speed per scrolled point (exponential).

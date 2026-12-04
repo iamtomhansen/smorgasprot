@@ -229,10 +229,6 @@ pub fn diagnostics(ui: &mut Ui, ds: &ViewerDataset, sides: &InterfaceSidePalette
             cav.channel_volume_a3,
         ),
     );
-    ui.weak(format!(
-        "Implicit H skin: +{:.2} Å on heavy-atom vdW radii",
-        ds.analysis_params().geometry.implicit_h_skin_a
-    ));
 }
 
 /// Detailed geometric and lining-residue readout for one probe-accessible cavity.

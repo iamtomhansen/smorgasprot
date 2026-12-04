@@ -42,7 +42,7 @@ pub(super) fn paint_gpu_scene(
     let mut disc_draws = Vec::new();
 
     if view.grid.visible() {
-        grid::for_each_segment(view.grid, |a, b| {
+        grid::for_each_segment(view.grid, view.grid_bounds, |a, b| {
             line_draws.push(GpuLineDraw {
                 a,
                 b,

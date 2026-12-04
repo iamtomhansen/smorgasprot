@@ -13,7 +13,7 @@ use glam::Vec3;
 use smorgasprot_core::interface::projection2d::morph_sheet_with_strain;
 
 pub(super) fn paint_cpu_scene(cx: &Ctx, selection: &Selection, nodes: &[(Pos2, f32)]) {
-    grid::paint(cx.painter, cx.rect, cx.camera, cx.grid, cx.grid_color);
+    grid::paint(cx.painter, cx.rect, cx.camera, cx.grid, cx.grid_bounds, cx.grid_color);
     if let Some(([a, b], color, width)) = hinge_segment(cx) {
         let (pa, _) = cx.camera.project(a, cx.rect);
         let (pb, _) = cx.camera.project(b, cx.rect);

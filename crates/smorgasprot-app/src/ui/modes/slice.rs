@@ -223,7 +223,6 @@ pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, acti
         }
     });
 
-    let void_color = state.palette.sides.void;
     let s = &mut state.slice;
     section(ui, "2. Complex display", |ui| {
         ui.checkbox(&mut s.show_surface, RichText::new("Surface mesh").strong());
@@ -299,11 +298,6 @@ pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, acti
             |_| {},
             || {},
         );
-        if s.negative_space.visible
-            && let Some(iface) = ds.active_interface()
-        {
-            ui.colored_label(void_color, format!("Sub-solvent void volume: {:.1} Å³", iface.analysis_void_volume_a3));
-        }
 
         let cav_dirty = !ds.is_default_draw_cavities();
         let mut cav_changed = false;
@@ -327,15 +321,6 @@ pub fn left_panel(ui: &mut Ui, ds: &mut ViewerDataset, state: &mut UiState, acti
             ds.reset_draw_cavities();
         } else if cav_changed {
             ds.schedule_cavity_remesh(now, INTERFACE_MESH_REMESH_DEBOUNCE_S);
-        }
-        if s.cavities.visible
-            && let Some(iface) = ds.active_interface()
-        {
-            let cav = &iface.draw_geometry.cavities;
-            ui.weak(format!(
-                "Buried: {} ({:.1} Å³) · Channels: {} ({:.1} Å³)",
-                cav.buried_count, cav.buried_volume_a3, cav.channel_count, cav.channel_volume_a3
-            ));
         }
 
         ui.separator();

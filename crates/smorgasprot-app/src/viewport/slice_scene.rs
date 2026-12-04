@@ -197,13 +197,14 @@ fn paint_scene(
     let iface = ds.active_interface();
     let frame = iface.map_or_else(|| PlaneFrame::world_centered(ds.default_origin), |i| PlaneFrame::from(&i.map.plane));
     let opacity = &state.view_params.opacity;
-    let view = View {
+    let mut view = View {
         frame,
         camera: inputs.camera,
         explode_val: inputs.explode_val,
         complex_explode_val: inputs.complex_explode_val,
         explode: &state.view_params.explode,
         grid: &state.view_params.grid,
+        grid_bounds: grid::GridBounds::symmetric(grid::FALLBACK_EXTENT_A),
         grid_color: state.view_params.grid_color,
         opacity,
         atom_draw: &state.view_params.atom_draw,
@@ -217,6 +218,9 @@ fn paint_scene(
         highlight: &state.view_params.highlight,
         highlight_color: state.view_params.highlight_color,
     };
+    if view.grid.visible() {
+        view.grid_bounds = compute_grid_bounds(&view, ds);
+    }
     let min_alpha = opacity.min_draw_alpha;
 
     let draw_surfaces = inputs.surfaces_gate.visible
@@ -270,7 +274,7 @@ fn paint_scene(
         .is_some();
 
     if !gpu_drawn {
-        grid::paint(painter, rect, view.camera, view.grid, view.grid_color);
+        grid::paint(painter, rect, view.camera, view.grid, view.grid_bounds, view.grid_color);
         let mut list = DrawList::default();
         if draw_surfaces {
             cpu::add_chain_surfaces(&mut list, &view, ds, inputs);
@@ -309,6 +313,40 @@ fn paint_scene(
     }
 }
 
+/// Computes asymmetric `(u, v)` reference grid bounds stretching `grid.grid_margin_a` beyond the
+/// furthest visible atom along each axis on the active plane (or default plane when no interface
+/// is active).
+fn compute_grid_bounds(view: &View<'_>, ds: &ViewerDataset) -> grid::GridBounds {
+    let mut uv_pts: Vec<[f32; 2]> = Vec::new();
+    if let Some(complex) = &ds.complex {
+        uv_pts.reserve(complex.atoms.len());
+        for atom in &complex.atoms {
+            let chain_idx = atom.chain_idx.0 as usize;
+            let Some(ch) = ds.chains.get(chain_idx) else { continue };
+            let side = ds.chain_side(&ch.chain_id);
+            if !view.chain_shown(side) {
+                continue;
+            }
+            let p = view.frame.to_local(atom.pos_3d.to_array())
+                + chain_total_offset(view, side, ch.draw_explode_offset);
+            uv_pts.push([p.x, p.y]);
+        }
+    } else {
+        for ch in &ds.chains {
+            let side = ds.chain_side(&ch.chain_id);
+            if !view.chain_shown(side) {
+                continue;
+            }
+            let off = chain_total_offset(view, side, ch.draw_explode_offset);
+            for &pos in &ch.ca_positions {
+                let p = view.frame.to_local(pos) + off;
+                uv_pts.push([p.x, p.y]);
+            }
+        }
+    }
+    grid::GridBounds::from_uv_points(uv_pts, view.grid.grid_margin_a, view.grid.step_a())
+}
+
 /// Per-frame world → screen pipeline and parameterized styling context shared by every layer.
 struct View<'a> {
     frame: PlaneFrame,
@@ -317,6 +355,7 @@ struct View<'a> {
     complex_explode_val: f32,
     explode: &'a ExplodeParams,
     grid: &'a GridParams,
+    grid_bounds: grid::GridBounds,
     grid_color: Color32,
     opacity: &'a OpacityParams,
     atom_draw: &'a AtomDrawParams,

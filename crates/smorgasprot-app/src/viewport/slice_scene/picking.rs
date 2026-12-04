@@ -44,6 +44,7 @@ pub fn pick(rect: Rect, ds: &ViewerDataset, state: &UiState, pointer: Pos2) -> S
         complex_explode_val: cx.complex_explode.value,
         explode: &state.view_params.explode,
         grid: &state.view_params.grid,
+        grid_bounds: crate::viewport::grid::GridBounds::symmetric(crate::viewport::grid::FALLBACK_EXTENT_A),
         grid_color: state.view_params.grid_color,
         opacity: &state.view_params.opacity,
         atom_draw: &state.view_params.atom_draw,

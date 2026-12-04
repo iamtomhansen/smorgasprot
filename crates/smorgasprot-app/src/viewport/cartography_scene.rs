@@ -95,6 +95,7 @@ pub(self) struct Ctx<'a> {
     pub lenses: &'a LensParams,
     pub atom_draw: &'a AtomDrawParams,
     pub grid: &'a GridParams,
+    pub grid_bounds: grid::GridBounds,
     pub grid_color: Color32,
     pub pal: &'a Palette,
     /// See [`crate::state::UiState::backdrop`].
@@ -112,17 +113,30 @@ impl<'a> Ctx<'a> {
         state: &'a UiState,
     ) -> Self {
         let s = &state.cartography;
+        let frame = PlaneFrame::from(&iface.map);
+        let grid = &state.view_params.grid;
+        let grid_bounds = if grid.visible() {
+            let pts = iface.map.nodes.iter().map(|n| {
+                let uv = if s.use_relaxed_uv { n.pos_uv } else { n.pos_uv_raw };
+                let p = frame.morph(n.pos_3d.to_array(), uv.to_array(), n.side, s.flatten.value, s.book.value);
+                [p.x, p.y]
+            });
+            grid::GridBounds::from_uv_points(pts, grid.grid_margin_a, grid.step_a())
+        } else {
+            grid::GridBounds::symmetric(grid::FALLBACK_EXTENT_A)
+        };
         Self {
             painter,
             rect,
             ds,
             iface,
             camera: &s.camera,
-            frame: PlaneFrame::from(&iface.map),
+            frame,
             s,
             lenses: &state.palette.thresholds,
             atom_draw: &state.view_params.atom_draw,
-            grid: &state.view_params.grid,
+            grid,
+            grid_bounds,
             grid_color: state.view_params.grid_color,
             pal: &state.palette,
             backdrop: state.backdrop(),
@@ -191,7 +205,14 @@ pub fn paint(
     gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
 ) {
     let Some(iface) = ds.active_interface() else {
-        grid::paint(painter, rect, state.active_camera(), &state.view_params.grid, state.view_params.grid_color);
+        grid::paint(
+            painter,
+            rect,
+            state.active_camera(),
+            &state.view_params.grid,
+            grid::GridBounds::symmetric(grid::FALLBACK_EXTENT_A),
+            state.view_params.grid_color,
+        );
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -218,9 +239,7 @@ pub fn paint(
 
 /// Plane-local unit vector pointing toward the orthographic viewer (inverse of `CameraState::rotate`).
 pub(self) fn camera_toward_vec(camera: &CameraState) -> Vec3 {
-    let (sy, cy) = camera.yaw.sin_cos();
-    let (sp, cp) = camera.pitch.sin_cos();
-    Vec3::new(-sy * cp, sp, cy * cp)
+    camera.view_direction_local()
 }
 
 /// Computes a fast cache signature for a dynamically morphed Sandwich GPU mesh.

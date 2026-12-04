@@ -62,21 +62,28 @@ pub fn is_over_roll_ring(rect: Rect, pointer: Pos2) -> bool {
     (d - ROLL_RING_RADIUS).abs() <= ROLL_RING_HALF_WIDTH
 }
 
-/// Applies roll rotation from a pointer drag.
+/// Applies roll rotation from a pointer drag around the gizmo center (works at any distance).
 pub fn handle_roll_drag(rect: Rect, camera: &mut CameraState, pointer: Pos2, delta: egui::Vec2) {
-    let c = center(rect);
-    let rx = pointer.x - c.x;
-    let ry = pointer.y - c.y;
-    let r2 = rx * rx + ry * ry;
-    if r2 > 1.0 {
-        // Tangential angular delta in radians; counter-clockwise roll matches screen orientation.
-        let d_theta = -(rx * delta.y - ry * delta.x) / r2;
-        camera.roll += d_theta;
-        // Snap to zero if within 1 degree
-        if camera.roll.abs() < 0.018 {
-            camera.roll = 0.0;
-        }
+    if delta == egui::Vec2::ZERO {
+        return;
     }
+    let c = center(rect);
+    let prev = pointer - delta;
+    let v0 = prev - c;
+    let v1 = pointer - c;
+    if v0.length_sq() < 4.0 || v1.length_sq() < 4.0 {
+        return;
+    }
+    let a0 = v0.y.atan2(v0.x);
+    let a1 = v1.y.atan2(v1.x);
+    let mut da = a1 - a0;
+    if da > std::f32::consts::PI {
+        da -= std::f32::consts::TAU;
+    } else if da < -std::f32::consts::PI {
+        da += std::f32::consts::TAU;
+    }
+    // Screen y points down, so counter-clockwise on screen is negative atan2 delta → positive roll.
+    camera.roll -= da;
 }
 
 /// Returns the nearest cap under `pointer`, if any.
