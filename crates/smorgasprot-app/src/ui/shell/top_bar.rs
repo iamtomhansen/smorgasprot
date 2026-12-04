@@ -6,7 +6,7 @@ use crate::ui::kit::widgets::Tab;
 use egui::Ui;
 
 /// The project's docs folder on GitHub.
-const DOCS_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/tree/master/docs");
+const DOCS_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/tree/main/docs");
 
 /// Renders the menu bar; app-level effects are pushed to `actions`.
 pub fn show(ui: &mut Ui, has_dataset: bool, state: &mut UiState, actions: &mut Vec<Action>) {

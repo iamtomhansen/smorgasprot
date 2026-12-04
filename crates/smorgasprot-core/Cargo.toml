@@ -3,6 +3,8 @@ name = "smorgasprot-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
 description = "Core geometry, SASA, 2D tangent-plane relaxation, and sidechain physics engine for Smorgasprot"
 
 [dependencies]

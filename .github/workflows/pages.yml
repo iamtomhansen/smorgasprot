@@ -74,7 +74,7 @@ jobs:
 
   # --- 2. Publish to GitHub pages ---
   deploy:
-    if: github.ref == 'refs/heads/master' || github.event_name == 'release'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
     environment:
