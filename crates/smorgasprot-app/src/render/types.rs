@@ -33,6 +33,8 @@ pub enum GpuMeshKey {
     CartographyAtoms(usize, u8),
     CartographyEdges(usize, u8),
     CartographyTerritories(usize, u8),
+    /// Outline-only sub-mesh overlay for hovered/selected sub-components (e.g. individual cavities).
+    HighlightOverlay(u8),
 }
 
 /// One 3D mesh to draw this frame (chain surface, interface boundary, or 3D cartoon prism).

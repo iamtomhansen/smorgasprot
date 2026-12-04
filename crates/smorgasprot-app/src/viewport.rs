@@ -6,6 +6,7 @@ mod cartography_scene;
 mod draw_list;
 mod gizmo;
 mod grid;
+pub mod picking;
 mod plane_space;
 mod scale_bar;
 mod scene_common;
@@ -99,7 +100,7 @@ fn run_canvas(
     frame.response.context_menu(|ui| context_menu(ui, state));
 }
 
-/// Renders the 3D Slice ("1. Slice") scene in the central canvas.
+/// Renders the 3D Slice ("1. Slice") scene in the central canvas with generalized 3D mesh picking.
 pub fn show_slice(
     ui: &mut Ui,
     ds: &ViewerDataset,
@@ -107,10 +108,45 @@ pub fn show_slice(
     rendering: &RenderingSettings,
     gpu_surfaces: Option<&mut GpuSurfaceRenderer>,
 ) {
+    let mut viewport_hit = false;
     run_canvas(ui, state, false, |frame, state| {
         state.selection.clear_hover();
+        let pick = frame
+            .pointer
+            .filter(|_| !frame.over_gizmo)
+            .map_or(slice_scene::SlicePick::Background, |p| {
+                slice_scene::pick(frame.rect, ds, state, p)
+            });
+        viewport_hit = pick.is_hit();
+
+        match pick {
+            slice_scene::SlicePick::Cavity(id) => state.selection.hovered_cavity = Some(id),
+            slice_scene::SlicePick::Chain(idx) => state.selection.hovered_chain = Some(idx),
+            slice_scene::SlicePick::Background => {}
+        }
+
         slice_scene::paint(&frame.painter, frame.rect, ds, state, rendering, gpu_surfaces);
+
+        if frame.response.clicked() && !frame.over_gizmo {
+            match pick {
+                slice_scene::SlicePick::Cavity(id) => {
+                    state.selection.selected_cavity = Some(id);
+                    state.selection.selected_chain = None;
+                }
+                slice_scene::SlicePick::Chain(idx) => {
+                    state.selection.selected_chain = Some(idx);
+                    state.selection.selected_cavity = None;
+                }
+                slice_scene::SlicePick::Background => {
+                    state.selection.selected_cavity = None;
+                    state.selection.selected_chain = None;
+                }
+            }
+        }
     });
+    if viewport_hit {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
 }
 
 /// Renders the 2D/3D Cartography ("2. Sandwich") scene with hover & click picking.

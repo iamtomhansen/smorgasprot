@@ -28,7 +28,9 @@ pub(super) fn add_chain_surfaces(list: &mut DrawList, view: &View, ds: &ViewerDa
         let side = ds.chain_side(&ch.chain_id);
         let offset = chain_total_offset(view, side, ch.draw_explode_offset);
         let alpha = view.chain_alpha(side, inputs.surfaces_gate.master, lens);
-        let base = lenses::chain_surface_color(chain_idx, side, lens, inputs.surface.color.fixed, view.pal);
+        let base = view
+            .chain_highlight(chain_idx)
+            .tint(lenses::chain_surface_color(chain_idx, side, lens, inputs.surface.color.fixed, view.pal));
         let edge = mesh_wireframe_stroke(wf_width, base, 0.72 * alpha * pres.alphas.wireframe);
         add_mesh(list, view, &ch.draw_surface_mesh, offset, ds.culling, pres.shading, |_, shade| {
             let fill = if show_faces {
@@ -99,9 +101,11 @@ pub(super) fn add_interface_geometry(
         }
         InterfaceDisplayMode::CavitiesBuried => {
             let edge = mesh_wireframe_stroke(wf_width, sides.cavity_buried, 0.78 * a * pres.alphas.wireframe);
-            add_mesh(list, view, &geo.cavities.buried_mesh, offset, pres.culling, pres.shading, |_, shade| {
+            let hl = super::cavity_highlight_colors(&geo.cavities, true, sides.cavity_buried, view);
+            add_mesh(list, view, &geo.cavities.buried_mesh, offset, pres.culling, pres.shading, |v, shade| {
+                let base = hl.as_ref().and_then(|(c, _)| c.get(v).copied()).unwrap_or(sides.cavity_buried);
                 let fill = if show_faces {
-                    palette::shaded(sides.cavity_buried, shade, a * pres.alphas.fill)
+                    palette::shaded(base, shade, a * pres.alphas.fill)
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -110,9 +114,11 @@ pub(super) fn add_interface_geometry(
         }
         InterfaceDisplayMode::CavitiesChannel => {
             let edge = mesh_wireframe_stroke(wf_width, sides.cavity_channel, 0.78 * a * pres.alphas.wireframe);
-            add_mesh(list, view, &geo.cavities.channel_mesh, offset, pres.culling, pres.shading, |_, shade| {
+            let hl = super::cavity_highlight_colors(&geo.cavities, false, sides.cavity_channel, view);
+            add_mesh(list, view, &geo.cavities.channel_mesh, offset, pres.culling, pres.shading, |v, shade| {
+                let base = hl.as_ref().and_then(|(c, _)| c.get(v).copied()).unwrap_or(sides.cavity_channel);
                 let fill = if show_faces {
-                    palette::shaded(sides.cavity_channel, shade, a * pres.alphas.fill)
+                    palette::shaded(base, shade, a * pres.alphas.fill)
                 } else {
                     Color32::TRANSPARENT
                 };

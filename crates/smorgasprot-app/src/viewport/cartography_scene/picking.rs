@@ -124,22 +124,4 @@ pub fn pick(
     Pick::Background
 }
 
-pub(super) fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = if ab.length_sq() > 0.0 { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
-}
-
-/// Even-odd test against all `rings` together, so holes count as outside.
-pub(super) fn inside_rings(p: Pos2, rings: &[Vec<Pos2>]) -> bool {
-    let mut inside = false;
-    for ring in rings {
-        for (i, &a) in ring.iter().enumerate() {
-            let b = ring[(i + 1) % ring.len()];
-            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-                inside = !inside;
-            }
-        }
-    }
-    inside
-}
+pub(super) use crate::viewport::picking::{distance_to_segment, inside_rings};

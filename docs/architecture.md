@@ -71,7 +71,7 @@ smorgasprot/
         ├── icons.rs              Vector icons painted with egui shapes (icons/draw.rs), IconTile and IconButton widgets
         ├── meshes.rs             Procedural 3D molecular mesh builders: cartoon (DSSP + Cα prism), ball_stick, spheres
         ├── render.rs             wgpu 3D renderer: types, pipelines, targets, buffers, surface (GpuSurfaceRenderer), shaders/*.wgsl
-        ├── viewport.rs           Reusable 3D canvas engine (camera input, gizmo, grid, scale_bar, draw_list, plane_space, scene_common); slice_scene/{gpu,cpu}, cartography_scene/{picking,gpu,cpu,overlays}
+        ├── viewport.rs           Reusable 3D canvas engine (camera input, picking::RayCast, gizmo, grid, scale_bar, draw_list, plane_space, scene_common); slice_scene/{picking,gpu,cpu}, cartography_scene/{picking,gpu,cpu,overlays}
         ├── ui.rs                 Three-tier UI: kit/ (widgets/{popovers,param_editor}, cards, legend, palette_editor, side_dock), shell/ (top_bar, status_bar, welcome, preferences, console, modals/overlays), modes/ (ModeCtx dispatch; slice, cartography, garnish)
         └── export.rs             Exporter (handles ExportAction): screenshot.rs (PNG)
 ```

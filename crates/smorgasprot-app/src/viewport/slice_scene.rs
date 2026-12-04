@@ -4,9 +4,13 @@
 //! Submodules:
 //! - [`gpu`] — `wgpu` GPU scene assembly
 //! - [`cpu`] — `DrawList` CPU fallback painters
+//! - [`picking`] — 3D orthographic mesh picking (probe cavities)
 
 mod cpu;
 mod gpu;
+mod picking;
+
+pub use picking::{SlicePick, pick};
 
 use super::draw_list::DrawList;
 use super::grid;
@@ -19,9 +23,9 @@ use crate::meshes::spheres::build_geodesic_spheres_mesh;
 use crate::render::GpuSurfaceRenderer;
 use crate::state::{
     AtomDrawParams, AtomSizeMode, BFactorMode, BallStickRepStyle, BoundaryLayerStyle,
-    CartoonRepStyle, ChainColorLens, ColorLens, ExplodeParams, GridParams, InterfaceDisplayMode,
-    LensParams, NodeStrokeColorLens, OpacityParams, PresentationStyle, RenderingSettings,
-    RibbonRepStyle, SphereRepStyle, SurfaceRepStyle, UiState,
+    CartoonRepStyle, ChainColorLens, ColorLens, ExplodeParams, GridParams, HighlightParams,
+    InterfaceDisplayMode, LensParams, NodeStrokeColorLens, OpacityParams, PresentationStyle,
+    RenderingSettings, RibbonRepStyle, Selection, SphereRepStyle, SurfaceRepStyle, UiState,
 };
 use crate::style::{Palette, lenses, palette, sizing};
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
@@ -209,6 +213,9 @@ fn paint_scene(
         backdrop: state.backdrop(),
         rect,
         hide_unassigned: !inputs.show_non_interface_chains && iface.is_some(),
+        selection: &state.selection,
+        highlight: &state.view_params.highlight,
+        highlight_color: state.view_params.highlight_color,
     };
     let min_alpha = opacity.min_draw_alpha;
 
@@ -321,6 +328,51 @@ struct View<'a> {
     rect: Rect,
     /// Chains in neither group of the active interface are skipped.
     hide_unassigned: bool,
+    selection: &'a Selection,
+    highlight: &'a HighlightParams,
+    highlight_color: Color32,
+}
+
+/// Builds a per-vertex color buffer highlighting the hovered/selected cavity in `buried_mesh`
+/// or `channel_mesh`, returning `None` when no cavity of that class is highlighted.
+fn cavity_highlight_colors(
+    cav: &smorgasprot_core::interface::CavityAnalysis,
+    is_buried: bool,
+    base_color: Color32,
+    view: &View<'_>,
+) -> Option<(Vec<Color32>, u64)> {
+    let sel = view.selection.selected_cavity;
+    let hov = view.selection.hovered_cavity;
+    let any_in_class = cav
+        .cavities
+        .iter()
+        .any(|c| c.is_buried == is_buried && (sel == Some(c.id) || hov == Some(c.id)));
+    if !any_in_class {
+        return None;
+    }
+    let mesh = if is_buried { &cav.buried_mesh } else { &cav.channel_mesh };
+    let mut colors = vec![base_color; mesh.vertices.len()];
+    let mut sig = 0x51a7_c0de_u64;
+    let mut mix = |v: u64| {
+        sig ^= v;
+        sig = sig.wrapping_mul(0x0100_0000_01b3);
+    };
+    mix(u32::from_le_bytes(base_color.to_array()) as u64);
+    mix(u32::from_le_bytes(view.highlight_color.to_array()) as u64);
+    mix(view.highlight.selection_tint.to_bits() as u64);
+    for c in cav.cavities.iter().filter(|c| c.is_buried == is_buried) {
+        let hl = view.cavity_highlight(c.id);
+        if !hl.is_active() {
+            continue;
+        }
+        mix(if view.selection.selected_cavity == Some(c.id) { 0x10000 } else { 0x20000 } | c.id as u64);
+        let tinted = hl.tint(base_color);
+        let (v0, v1) = (c.vertex_range.0, c.vertex_range.1.min(colors.len()));
+        if v0 < v1 {
+            colors[v0..v1].fill(tinted);
+        }
+    }
+    Some((colors, sig))
 }
 
 impl View<'_> {
@@ -334,6 +386,27 @@ impl View<'_> {
 
     fn chain_shown(&self, side: InterfaceSide) -> bool {
         !(self.hide_unassigned && side == InterfaceSide::None)
+    }
+
+    /// Unified hover/selection highlight style for a chain surface mesh.
+    fn chain_highlight(&self, chain_idx: usize) -> super::scene_common::MeshHighlight {
+        let cid = smorgasprot_core::structure::ChainIdx(chain_idx as u32);
+        super::scene_common::MeshHighlight::for_state(
+            self.selection.selected_chain == Some(cid),
+            self.selection.hovered_chain == Some(cid),
+            self.highlight,
+            self.highlight_color,
+        )
+    }
+
+    /// Unified hover/selection highlight style for a probe-accessible cavity mesh.
+    fn cavity_highlight(&self, cavity_id: usize) -> super::scene_common::MeshHighlight {
+        super::scene_common::MeshHighlight::for_state(
+            self.selection.selected_cavity == Some(cavity_id),
+            self.selection.hovered_cavity == Some(cavity_id),
+            self.highlight,
+            self.highlight_color,
+        )
     }
 }
 

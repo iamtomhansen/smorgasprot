@@ -67,6 +67,8 @@ pub struct CavityRecord {
     pub is_buried: bool,
     /// Total enclosed volume of this cavity (Å³).
     pub volume_a3: f32,
+    /// Enclosed surface area of this cavity (Å²).
+    pub surface_area_a2: f32,
     /// Worst-case volume discretization error (`surface_area_a2 * worst_case_radial_error_a`) (Å³).
     pub worst_case_volume_error_a3: f32,
     /// Largest collision-free sphere radius (Å) that fits inside this cavity.
@@ -76,6 +78,10 @@ pub struct CavityRecord {
     pub bottleneck_radius_a: f32,
     /// Centroid of this cavity (Å) in global coordinates.
     pub centroid: Vec3,
+    /// Contiguous vertex slice `(start, end)` in `buried_mesh` (if `is_buried`) or `channel_mesh`.
+    pub vertex_range: (usize, usize),
+    /// Contiguous triangle slice `(start, end)` in `buried_mesh` (if `is_buried`) or `channel_mesh`.
+    pub triangle_range: (usize, usize),
 }
 
 /// Probe-accessible interfacial cavities partitioned into buried pockets and solvent channels.
@@ -488,26 +494,35 @@ pub fn build_interface_cavities(
                 continue;
             }
 
+            let (v_start, t_start, v_end, t_end) = if is_buried {
+                buried_count += 1;
+                buried_volume_a3 += volume_a3;
+                let vs = buried_mesh.vertices.len();
+                let ts = buried_mesh.triangles.len();
+                append_mesh(&mut buried_mesh, &comp_mesh);
+                (vs, ts, buried_mesh.vertices.len(), buried_mesh.triangles.len())
+            } else {
+                channel_count += 1;
+                channel_volume_a3 += volume_a3;
+                let vs = channel_mesh.vertices.len();
+                let ts = channel_mesh.triangles.len();
+                append_mesh(&mut channel_mesh, &comp_mesh);
+                (vs, ts, channel_mesh.vertices.len(), channel_mesh.triangles.len())
+            };
+
             let id = cavities.len();
             cavities.push(CavityRecord {
                 id,
                 is_buried,
                 volume_a3,
+                surface_area_a2,
                 worst_case_volume_error_a3: surface_area_a2 * worst_case_radial_error_a,
                 max_internal_radius_a,
                 bottleneck_radius_a,
                 centroid: Vec3::from(centroid),
+                vertex_range: (v_start, v_end),
+                triangle_range: (t_start, t_end),
             });
-
-            if is_buried {
-                buried_count += 1;
-                buried_volume_a3 += volume_a3;
-                append_mesh(&mut buried_mesh, &comp_mesh);
-            } else {
-                channel_count += 1;
-                channel_volume_a3 += volume_a3;
-                append_mesh(&mut channel_mesh, &comp_mesh);
-            }
         }
     };
 

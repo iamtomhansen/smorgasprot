@@ -166,14 +166,7 @@ impl<'a> Ctx<'a> {
 
     /// `c` tinted toward the highlight colour: fully when selected, half-way when only hovered.
     fn emphasized(&self, c: Color32, selected: bool, hovered: bool) -> Color32 {
-        let share = if selected {
-            1.0
-        } else if hovered {
-            0.5
-        } else {
-            return c;
-        };
-        palette::tint(c, self.highlight_color, self.highlight.selection_tint * share)
+        super::scene_common::MeshHighlight::for_state(selected, hovered, self.highlight, self.highlight_color).tint(c)
     }
 
     /// Morphs a point into plane-local `(u, v, n)` under the current flatten/butterfly state.

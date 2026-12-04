@@ -33,11 +33,117 @@ pub fn central_view(
     viewport::show_slice(ui, ds, state, rendering, gpu);
 }
 
-/// Right-hand inspector for the Slice workspace: selection cards, diagnostics, and active legend.
-pub fn right_panel(ui: &mut Ui, ds: &ViewerDataset, state: &UiState) {
-    ui.heading("Inspector & Diagnostics");
+/// Right-hand inspector for the Slice workspace: generalized 3D mesh readout/selector (chains & cavities),
+/// interface diagnostics, and legend.
+pub fn right_panel(ui: &mut Ui, ds: &ViewerDataset, state: &mut UiState) {
+    ui.heading("Interface Inspector");
     ui.add_space(4.0);
-    cards::show_selection_and_diagnostics(ui, ds, state, state.garnish.bfactor_mode);
+
+    let sides = &state.palette.sides;
+    let hovered_cavity = state.selection.hovered_cavity;
+    let hovered_chain = state.selection.hovered_chain;
+    let selected_cavity = state.selection.selected_cavity;
+    let selected_chain = state.selection.selected_chain;
+
+    section(ui, "Selected Mesh", |ui| {
+        // Priority: live hover (cavity or chain) → pinned selection (cavity or chain) → hint.
+        if let Some(id) = hovered_cavity
+            && let Some(iface) = ds.active_interface()
+            && let Some(rec) = iface.draw_geometry.cavities.cavities.get(id)
+        {
+            let is_pinned = selected_cavity == Some(id);
+            if cards::cavity_card(ui, ds, &iface.draw_geometry.cavities, rec, sides, is_pinned) {
+                state.selection.selected_cavity = None;
+            }
+        } else if let Some(cid) = hovered_chain {
+            let is_pinned = selected_chain == Some(cid);
+            if cards::chain_card(ui, ds, cid, sides, is_pinned) {
+                state.selection.selected_chain = None;
+            }
+        } else if let Some(id) = selected_cavity
+            && let Some(iface) = ds.active_interface()
+            && let Some(rec) = iface.draw_geometry.cavities.cavities.get(id)
+        {
+            if cards::cavity_card(ui, ds, &iface.draw_geometry.cavities, rec, sides, true) {
+                state.selection.selected_cavity = None;
+            }
+        } else if let Some(cid) = selected_chain {
+            if cards::chain_card(ui, ds, cid, sides, true) {
+                state.selection.selected_chain = None;
+            }
+        } else {
+            ui.label("Hover or click any visible chain or cavity mesh in the viewport, or pick one below.");
+        }
+
+        if !ds.chains.is_empty() {
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label(RichText::new(format!("Chains ({})", ds.chains.len())).strong());
+            egui::ScrollArea::vertical()
+                .id_salt("slice_chain_selector_scroll")
+                .max_height(110.0)
+                .show(ui, |ui| {
+                    for (idx, ch) in ds.chains.iter().enumerate() {
+                        let cid = smorgasprot_core::structure::ChainIdx(idx as u32);
+                        let selected = state.selection.selected_chain == Some(cid);
+                        let side = ds.chain_side(&ch.chain_id);
+                        let label = format!("Chain {} • {} res", ch.chain_id, ch.residue_count);
+                        if ui
+                            .selectable_label(selected, RichText::new(label).color(sides.side_light(side)))
+                            .clicked()
+                        {
+                            if selected {
+                                state.selection.selected_chain = None;
+                            } else {
+                                state.selection.selected_chain = Some(cid);
+                                state.selection.selected_cavity = None;
+                            }
+                        }
+                    }
+                });
+        }
+
+        if let Some(iface) = ds.active_interface() {
+            let cav = &iface.draw_geometry.cavities;
+            if !cav.cavities.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.label(RichText::new(format!("Probe Cavities ({})", cav.cavities.len())).strong());
+                let mut order: Vec<usize> = (0..cav.cavities.len()).collect();
+                order.sort_by(|&a, &b| cav.cavities[b].volume_a3.total_cmp(&cav.cavities[a].volume_a3));
+                egui::ScrollArea::vertical()
+                    .id_salt("slice_cavity_selector_scroll")
+                    .max_height(130.0)
+                    .show(ui, |ui| {
+                        for id in order {
+                            let rec = &cav.cavities[id];
+                            let selected = state.selection.selected_cavity == Some(id);
+                            let kind = if rec.is_buried { "Buried" } else { "Channel" };
+                            let label = format!(
+                                "#{} {} • {:.1} Å³ (R {:.2} Å)",
+                                id + 1,
+                                kind,
+                                rec.volume_a3,
+                                rec.max_internal_radius_a
+                            );
+                            let color = if rec.is_buried { sides.cavity_buried } else { sides.cavity_channel };
+                            if ui.selectable_label(selected, RichText::new(label).color(color)).clicked() {
+                                if selected {
+                                    state.selection.selected_cavity = None;
+                                } else {
+                                    state.selection.selected_cavity = Some(id);
+                                    state.selection.selected_chain = None;
+                                }
+                            }
+                        }
+                    });
+            }
+        }
+    });
+
+    section(ui, "Interface Metrics & Diagnostics", |ui| {
+        cards::diagnostics(ui, ds, &state.palette.sides);
+    });
 
     let cx = &state.slice;
     let g = &state.garnish;

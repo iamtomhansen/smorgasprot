@@ -163,12 +163,15 @@ pub(super) fn paint_gpu_scene(
             if alpha <= min_alpha || ch.draw_surface_mesh.triangles.is_empty() {
                 continue;
             }
+            let hl = view.chain_highlight(chain_idx);
             let (vc, color, edge_color) = if per_atom {
-                (surface_vert_colors.get(chain_idx).map(Vec::as_slice), Color32::WHITE, Color32::WHITE)
+                let tint = hl.tint(Color32::WHITE);
+                (surface_vert_colors.get(chain_idx).map(Vec::as_slice), tint, tint)
             } else {
-                let c = lenses::chain_surface_color(chain_idx, side, lens, inputs.surface.color.fixed, view.pal);
+                let c = hl.tint(lenses::chain_surface_color(chain_idx, side, lens, inputs.surface.color.fixed, view.pal));
                 (None, c, palette::edge_color(c))
             };
+            let before = mesh_draws.len();
             push_mesh_draw(
                 &mut mesh_draws,
                 GpuMeshKey::Chain(chain_idx),
@@ -185,6 +188,60 @@ pub(super) fn paint_gpu_scene(
                 min_alpha,
                 view.camera.zoom,
             );
+            if hl.is_active() && mesh_draws.len() > before {
+                hl.apply_outline(mesh_draws.last_mut().expect("just pushed"));
+            }
+        }
+    }
+
+    let mut buried_cav_hl: Option<(Vec<Color32>, u64)> = None;
+    let mut channel_cav_hl: Option<(Vec<Color32>, u64)> = None;
+    // Outline-only sub-meshes for individually hovered/selected cavities: `(slot, mesh, sig, culling, hl)`.
+    let mut cavity_outline_meshes: Vec<(u8, SurfaceMesh, u64, crate::state::SurfaceCulling, crate::viewport::scene_common::MeshHighlight)> =
+        Vec::new();
+    if draw_boundary
+        && let Some(layers) = inputs.boundaries
+        && let Some(iface_idx) = ds.active_interface
+        && let Some(iface) = ds.interfaces.get(iface_idx)
+    {
+        let cav = &iface.draw_geometry.cavities;
+        buried_cav_hl = super::cavity_highlight_colors(cav, true, view.pal.sides.cavity_buried, view);
+        channel_cav_hl = super::cavity_highlight_colors(cav, false, view.pal.sides.cavity_channel, view);
+
+        let layer_culling = |target: InterfaceDisplayMode| {
+            layers.iter().find_map(|&(mode, b)| {
+                (mode == target && b.visible && presentation_active(&b.presentation, b.alpha.value, min_alpha))
+                    .then_some(b.presentation.culling)
+            })
+        };
+        let buried_cull = layer_culling(InterfaceDisplayMode::CavitiesBuried);
+        let channel_cull = layer_culling(InterfaceDisplayMode::CavitiesChannel);
+
+        let mut push_cav_outline = |slot: u8, id: usize| {
+            if let Some(rec) = cav.cavities.get(id) {
+                let cull = if rec.is_buried { buried_cull } else { channel_cull };
+                if let Some(culling) = cull {
+                    let hl = view.cavity_highlight(id);
+                    if hl.outline_px > 0.0 {
+                        let src = if rec.is_buried { &cav.buried_mesh } else { &cav.channel_mesh };
+                        let sub = crate::viewport::scene_common::extract_mesh_slice(
+                            src,
+                            rec.vertex_range,
+                            rec.triangle_range,
+                        );
+                        let sig = ((iface_idx as u64) << 32) ^ ((id as u64) << 8) ^ (sub.vertices.len() as u64);
+                        cavity_outline_meshes.push((slot, sub, sig, culling, hl));
+                    }
+                }
+            }
+        };
+        if let Some(id) = view.selection.selected_cavity {
+            push_cav_outline(0, id);
+        }
+        if let Some(id) = view.selection.hovered_cavity
+            && view.selection.selected_cavity != Some(id)
+        {
+            push_cav_outline(1, id);
         }
     }
 
@@ -276,15 +333,19 @@ pub(super) fn paint_gpu_scene(
                     );
                 }
                 InterfaceDisplayMode::CavitiesBuried => {
+                    let (vc, color, edge_color, sig) = match &buried_cav_hl {
+                        Some((cols, sig)) => (Some(cols.as_slice()), Color32::WHITE, Color32::WHITE, *sig),
+                        None => (None, sides.cavity_buried, palette::edge_color(sides.cavity_buried), 0),
+                    };
                     push_mesh_draw(
                         &mut mesh_draws,
                         GpuMeshKey::Boundary(iface_idx, InterfaceDisplayMode::CavitiesBuried),
                         &geo.cavities.buried_mesh,
-                        None,
-                        0,
+                        vc,
+                        sig,
                         offset,
-                        sides.cavity_buried,
-                        palette::edge_color(sides.cavity_buried),
+                        color,
+                        edge_color,
                         a,
                         0.78 * a,
                         pres.culling,
@@ -294,15 +355,19 @@ pub(super) fn paint_gpu_scene(
                     );
                 }
                 InterfaceDisplayMode::CavitiesChannel => {
+                    let (vc, color, edge_color, sig) = match &channel_cav_hl {
+                        Some((cols, sig)) => (Some(cols.as_slice()), Color32::WHITE, Color32::WHITE, *sig),
+                        None => (None, sides.cavity_channel, palette::edge_color(sides.cavity_channel), 0),
+                    };
                     push_mesh_draw(
                         &mut mesh_draws,
                         GpuMeshKey::Boundary(iface_idx, InterfaceDisplayMode::CavitiesChannel),
                         &geo.cavities.channel_mesh,
-                        None,
-                        0,
+                        vc,
+                        sig,
                         offset,
-                        sides.cavity_channel,
-                        palette::edge_color(sides.cavity_channel),
+                        color,
+                        edge_color,
                         a,
                         0.78 * a,
                         pres.culling,
@@ -312,6 +377,17 @@ pub(super) fn paint_gpu_scene(
                     );
                 }
             }
+        }
+        for (slot, sub_mesh, sig, culling, hl) in &cavity_outline_meshes {
+            crate::viewport::scene_common::push_highlight_outline_draw(
+                &mut mesh_draws,
+                GpuMeshKey::HighlightOverlay(*slot),
+                sub_mesh,
+                *sig,
+                offset,
+                *culling,
+                *hl,
+            );
         }
     }
 

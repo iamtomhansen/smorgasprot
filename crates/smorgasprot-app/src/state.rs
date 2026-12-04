@@ -196,6 +196,8 @@ pub struct Selection {
     pub selected_atom: Option<AtomIdx>,
     pub selected_residue: Option<ResidueIdx>,
     pub selected_chain: Option<ChainIdx>,
+    /// The chain surface mesh under the pointer in Slice.
+    pub hovered_chain: Option<ChainIdx>,
     /// The selected Sandwich contact, as its endpoints' global atoms ([`Self::edge_key`] order).
     /// Every edge between them counts as selected, since a pair can touch in several ways.
     pub selected_edge: Option<(AtomIdx, AtomIdx)>,
@@ -203,6 +205,10 @@ pub struct Selection {
     pub hovered_edge: Option<(AtomIdx, AtomIdx)>,
     /// The residue whose territory (or atom) is under the pointer in Sandwich.
     pub hovered_residue: Option<ResidueIdx>,
+    /// Index into `CavityAnalysis::cavities` for the cavity mesh under the pointer in Slice.
+    pub hovered_cavity: Option<usize>,
+    /// Index into `CavityAnalysis::cavities` for the selected cavity mesh in Slice.
+    pub selected_cavity: Option<usize>,
 }
 
 impl Selection {
@@ -210,9 +216,15 @@ impl Selection {
         *self = Self::default();
     }
 
-    /// Forgets what is under the pointer (outside Sandwich, nothing is hover-picked).
+    /// Forgets what is under the pointer.
     pub fn clear_hover(&mut self) {
-        (self.hovered_atom, self.hovered_residue, self.hovered_edge) = (None, None, None);
+        (
+            self.hovered_atom,
+            self.hovered_residue,
+            self.hovered_edge,
+            self.hovered_cavity,
+            self.hovered_chain,
+        ) = (None, None, None, None, None);
     }
 
     /// The endpoints of an edge, lower atom first, as [`Self::selected_edge`] stores them.
