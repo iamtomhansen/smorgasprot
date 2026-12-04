@@ -1,5 +1,7 @@
 # SmörgåsProt
 
+[![Web app](https://img.shields.io/badge/GitHub_Pages-Launch_WebApp-blue?logo=githubpages)](https://iamtomhansen.github.io/smorgasprot/)
+
 Protein interface analysis tool. <small>*Smörgås: An open-faced sandwich.*</small>
 
 In **SmörgåsProt**, you "slice" a protein structure file (`.pdb`, `.cif`, optionally gzipped, or fetched directly from the [Protein Data Bank](https://www.rcsb.org/)) into interfaces. Those interfaces can then be analyzed as flat surfaces, allowing you to view them in 2D as a sandwich alongside full 3D molecular context. *(Planned: Support for common molecular filetypes, SMILES codes, etc.)*
