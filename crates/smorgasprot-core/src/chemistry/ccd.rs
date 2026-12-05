@@ -8,8 +8,9 @@
 //! - a data file on disk ([`CcdLibrary::add_file`])
 //! - bytes already in memory ([`CcdLibrary::add_bytes`])
 //! - bytes fetched from a public server
+//!
 //! Any of which can be gzipped and can contain multiple `data_` blocks.
-//! 
+//!
 //! [`CcdBlocks`] is the one splitter for all, and streams blocks for callers that store them
 //! elsewhere (e.g. in a [`pack`]). [`CcdLibrary::component`] parses one definition on demand with
 //! chematic's [`parse_ccd_component`]; [`CcdLibrary::missing`] reports which requested IDs are

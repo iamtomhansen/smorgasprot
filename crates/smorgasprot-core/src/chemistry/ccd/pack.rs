@@ -16,7 +16,7 @@
 //! dictionary release) in one pass. [`CcdPack::get`] reads one definition; [`CcdPack::open`]
 //! loads an index, rebuilding it from the data file if it is missing
 //! ([`CcdPack::rebuild_index`]).
-//! 
+//!
 //! The packs mirror the individual files served by https://www.wwpdb.org/data/ccd.
 //!
 //! ## Considerations
@@ -26,19 +26,20 @@
 //! memory or a temporary file for every read. Keeping a local cache of the CCD is important for
 //! high-throughput pipelines, working offline, and avoiding hammering public servers with repeated
 //! downloads.
-//! 
+//!
 //! **The index comes from the data**: Every member names its component, so the index is derived
 //! data and can always be rebuilt. An index that doesn't match its data file is an error, never a
 //! wrong definition.
-//! 
+//!
 //! **Appended in pieces**: With random access, there is no need to order the definitions. By
 //! appending, the local CCD cache is built only as needed and can be updated with new definitions
-//! without redownloading the entire CCD. If appending is interrupted, the data file is self-
-//! healing: incomplete members are removed from the end of the data file and never indexed. This
+//! without redownloading the entire CCD. If appending is interrupted, the pack is self-healing:
+//! the next append cuts unindexed members from the end of the data file and incomplete rows
+//! from the end of the index, and a member is never indexed before it is on disk. This
 //! does mean that appending requires a file lock ([`std::fs::File::lock`]), but there is no reason
 //! for heavy concurrent writes to the CCD, even on an HPC setup. If there is a collision in IDs,
 //! the new data overwrites the old.
-//! 
+//!
 //! **Layout**: Block-gzip + index arrangement of BGZF (samtools' `.bgz` files) but with one block
 //! per component instead of fixed 64 KB blocks: CCD definitions average ~10 KB, block-sized
 //! already, and component-aligned blocks need no virtual offsets.
@@ -48,7 +49,7 @@
 //!   https://doi.org/10.17487/RFC1952
 //! - Li, H. et al. (2009). The Sequence Alignment/Map format and SAMtools.
 //!   https://doi.org/10.1093/bioinformatics/btp352
-//! 
+//!
 //! ## TODO
 //! - Would zstd or a db system be an improvement over this handrolled bgzf? Hard to say.
 
@@ -280,12 +281,14 @@ impl CcdPack {
         index_file
             .read_to_string(&mut text)
             .map_err(|e| format!("Failed to read {index_name}: {e}"))?;
-        if !text.contains('\n') {
-            // Not even the format line was completed: start the index afresh.
+        if !text.ends_with('\n') {
+            // An interrupted write left a line without its newline: cut it away, since a row
+            // stopped inside its last field could otherwise be closed into a valid-looking one.
+            let complete = text.rfind('\n').map_or(0, |i| i + 1);
             index_file
-                .set_len(0)
-                .map_err(|e| format!("Failed to reset {index_name}: {e}"))?;
-            text.clear();
+                .set_len(complete as u64)
+                .map_err(|e| format!("Failed to repair {index_name}: {e}"))?;
+            text.truncate(complete);
         }
         self.index = PackIndex::parse(&text).map_err(|e| format!("{index_name}: {e}"))?;
 
@@ -328,15 +331,12 @@ impl CcdPack {
         }
         data.sync_data().map_err(fail)?;
 
-        // 4. Append the rows, after a header in a new index or a newline closing a cut-short row.
+        // 4. Append the rows, after a header if the index is new.
         let mut out = if text.is_empty() {
             self.index.header_text()
         } else {
             String::new()
         };
-        if !text.is_empty() && !text.ends_with('\n') {
-            out.push('\n');
-        }
         out.push_str(&rows);
         index_file
             .write_all(out.as_bytes())
@@ -680,6 +680,33 @@ mod tests {
             CcdPack::rebuild_index(dir.pack()).unwrap().index().entries,
             reopened.index().entries
         );
+    }
+
+    #[test]
+    fn rows_cut_short_never_point_at_later_members() {
+        let dir = TempDir::new("cut-row");
+        let mut pack = CcdPack::open(dir.pack()).unwrap();
+        pack.append([(&id("GLY"), GLY)]).unwrap();
+
+        // HOH's member reached the disk but its row stopped inside the date: offset and length
+        // are complete, so the fragment parses once anything closes it with a newline.
+        let end = std::fs::metadata(dir.pack()).unwrap().len();
+        let member = encode_member(&id("HOH"), HOH_NEW).unwrap();
+        let mut data = OpenOptions::new().append(true).open(dir.pack()).unwrap();
+        data.write_all(&member).unwrap();
+        let mut index = OpenOptions::new()
+            .append(true)
+            .open(CcdPack::index_path_for(&dir.pack()))
+            .unwrap();
+        write!(index, "HOH\t{end}\t{}\t2025-0", member.len()).unwrap();
+
+        // The next append reuses HOH's unindexed space for NAG.
+        let nag = "data_NAG\n_chem_comp.id NAG\n_chem_comp.pdbx_modified_date 2020-07-17\n";
+        pack.append([(&id("NAG"), nag)]).unwrap();
+        let reopened = CcdPack::open(dir.pack()).unwrap();
+        assert_eq!(reopened.get(&id("HOH")), Ok(None));
+        assert_eq!(reopened.get(&id("NAG")).unwrap().as_deref(), Some(nag));
+        assert_eq!(reopened.index().entries, pack.index().entries);
     }
 
     #[test]
