@@ -98,11 +98,7 @@ pub mod local {
         if !params.cache_dir.as_os_str().is_empty() {
             return Some(params.cache_dir.clone());
         }
-        let cache = std::env::var_os("XDG_CACHE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").filter(|s| !s.is_empty()).map(|home| PathBuf::from(home).join(".cache")))?;
-        Some(cache.join(crate::config::APP_DIR_NAME).join("pdb"))
+        crate::config::user_cache_dir("pdb")
     }
 
     /// `id`'s file in the wwPDB divided layout, `mmCIF/<middle two characters>/<id>.cif.gz`.

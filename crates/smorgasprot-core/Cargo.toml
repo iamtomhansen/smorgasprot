@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 pdbtbx.workspace = true
 flate2 = "1.1"
+chematic = { workspace = true }
 
 # Browsers have no threads without extra build and hosting setup, so `parallel` runs sequentially
 # there and rayon is native-only.

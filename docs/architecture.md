@@ -11,9 +11,12 @@ smorgasprot/
     ├── smorgasprot-core/src/
     │   ├── parallel.rs           Order-preserving parallel loops (rayon natively, sequential on wasm)
     │   ├── params.rs             AnalysisParams + param_group!/param_choice! macros (every tunable, with docs and ranges)
-    │   ├── chemistry.rs          Coordinate-independent chemical identity & physicochemical tables (future chematic/CCD home)
+    │   ├── chemistry.rs          Coordinate-independent chemical identity & physicochemical tables (chematic adapter home; see roadmap.md)
     │   ├── chemistry/
-    │   │   └── amino_acids.rs    ElementExt (vdW/covalent radii), AminoAcid, ResidueKind classification
+    │   │   ├── amino_acids.rs    ElementExt (vdW/covalent radii), AminoAcid, ResidueKind classification
+    │   │   ├── ccd.rs            CcdLibrary: loaded CCD definitions in memory, one CIF block per ComponentId, parsed on demand by chematic; CcdBlocks streaming splitter; modified_date; reports unloaded IDs, never fetches
+    │   │   ├── ccd/pack.rs       CcdPack: indexed CCD pack on disk (one gzip member per component + plain-text .idx); append, create, rebuild index, single-seek reads
+    │   │   └── radius.rs         Drafted, unwired: VdwRadiusModel (Alvarez 2013 / Tsai 1999 / Bondi 1964), to become an app-wide setting
     │   ├── geometry.rs           Pure 2D/3D math, no molecular types beyond indices
     │   ├── geometry/
     │   │   ├── angles.rs         Bond and dihedral angles
@@ -58,12 +61,13 @@ smorgasprot/
         ├── app.rs                SmorgasprotApp: frame loop, panel layout, routes each Action group to its domain handler
         ├── camera.rs             Orbit camera, ViewAxis snapping
         ├── workspace.rs          Workspace: the open ViewerDatasets and which is active (handles WorkspaceAction; runs InterfaceAction builds as jobs and installs their results)
-        ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, render-ready snapshot)
+        ├── dataset.rs            ViewerDataset: the open structure (chains, interfaces, source complex, its CCD definitions, render-ready snapshot)
         ├── loader.rs             Load pipeline (parse → partition → map → meshes) for structures and sessions, the embedded example; handles LoadAction
+        ├── ccd.rs                CcdStore: fills each opened dataset's CCD definitions from the bundled subset, the definition folder's packs, or RCSB; whole-dictionary download (native); handles CcdAction
         ├── jobs.rs               JobQueue: work finishing on a later frame (threads natively, next-frame on wasm, or external callbacks via spawn_with); cooperative cancellation; handles JobAction
-        ├── platform.rs           Low-level OS/WASM adapters: clock (local time), files (rfd dialogs, drag-and-drop), fetch (PDB IDs, mirrors, RCSB/PDBe/PDBj)
+        ├── platform.rs           Low-level OS/WASM adapters: clock (local time), files (rfd dialogs, drag-and-drop), fetch (PDB IDs, mirrors, RCSB/PDBe/PDBj), ccd (CcdParams, CCD URLs, the definition folder's pack paths)
         ├── session.rs            Session files (.smorg): capture/encode/decode, presentation settings, per-tab camera view, save (native dialog or browser download); handles SessionAction
-        ├── config.rs             AppConfig (rendering, view, analysis defaults) on disk + hot-reload watcher; handles ConfigAction
+        ├── config.rs             AppConfig (rendering, view, analysis defaults, PDB fetching, CCD) on disk; user_cache_dir + hot-reload watcher; handles ConfigAction
         ├── action.rs             Action: app-level commands queued by panels, grouped by handling domain
         ├── console.rs            Console: message log stamped with local time (plus job duration where timed); the status bar shows the newest entry
         ├── state.rs              UiState; slice, cartography, garnish, presentation, tween, view_params
@@ -108,16 +112,37 @@ background jobs (`jobs::JobQueue`) rather than blocking the UI thread.
 
 ### Opening a structure after startup
 
-File → Open Structure… (native file dialog, `files::dialogs::pick_structures`) or
-dropping a `.pdb`/`.cif` file onto the window (`files::take_dropped`) both resolve to a
-list of paths and call `SmorgasprotApp::start_load`, which spawns one background job
-running `loader::load_paths` and timing it. On success the job's `JobOutput::Opened`
-**replaces the whole workspace** — `self.datasets`/`self.active` and the selection are
-reset to just the newly loaded structure(s) — and a success status message reports how
-long the load took. A failed load leaves the current workspace untouched and shows an
-error message instead. While a job is in flight, the status bar shows a spinner with
-the job's label instead of the usual message/dataset summary. Startup (`main.rs`) does
-not go through this path; it still loads a CLI file synchronously before the window opens.
+File → Open (native dialog, `platform::files::dialogs::pick_openable`), dropping files onto
+the window (`platform::files::take_dropped`), and fetching a PDB ID (`platform::fetch`) all
+become a `LoadAction`. `loader::apply` spawns a background job (`jobs::JobQueue`) that runs
+`loader::load` for a structure, or decodes a `.smorg` session. On success the job's
+`JobOutput::Opened` is handed to `Workspace::open`, which **replaces the open datasets** with the
+newly loaded one and logs how long the load took; a failed load leaves the workspace untouched
+and logs an error instead. One structure is open at a time for now. A file named on the native
+command line (`main.rs`) is instead loaded synchronously, before the window opens.
+
+### Chemical component definitions
+
+Each `ViewerDataset` owns the CCD definitions of the components its structure uses
+(`components`, a `CcdLibrary`), so closing it frees them and saving it embeds them in the
+session. After a structure opens, `CcdStore::provide` adds the definitions it lacks (those
+`Structure::component_ids` names that its session didn't bring). Of the local sources, the
+definition with the newest `_chem_comp.pdbx_modified_date` wins:
+
+- the bundled subset `assets/ccd/subset.cif.gz` (built by `scripts/build-ccd-subset.py` from
+  `scripts/ccd-subset.txt` plus every amino-acid variant), loaded at startup;
+- native only, two packs (`chemistry::ccd::pack`) in the definition folder
+  (`platform::ccd::local`): `downloads.cif.gz`, definitions downloaded one at a time and
+  appended; and `dictionary.cif.gz`, the whole CCD, written by Preferences → Chemical
+  Components (`JobKind::Dictionary`: wwPDB `aa-variants-v1.cif.gz` then `components.cif.gz`,
+  packed as they stream in).
+
+What none has is downloaded from RCSB in one `JobKind::Components` job when
+`CcdParams::download_missing` is on, appended to `downloads.cif.gz` when `save_downloads` is
+on, and added to the dataset that asked. An RCSB 404 means the CCD has no such component; the
+ID is remembered for the run and not requested again. The browser build has only the bundled
+subset, sessions, and in-memory downloads. Nothing consumes the definitions yet (roadmap
+Phase 2).
 
 ## Core data model (`structure/model.rs`, `interface/model.rs`)
 
@@ -134,7 +159,7 @@ not go through this path; it still loads a CLI file synchronously before the win
 
 ## App architecture
 
-Dependency order, low to high: `camera`, `console`, `state` → `render_policy` → `dataset` → `workspace` → `style` → `panels`, `viewport` → `app`. `loader`, `jobs`, `files`, `persistence` (drafted, unwired), `export` are I/O edges used by `app` and `main`. Lower layers never import higher ones. (`render_policy` only borrows `state::SurfaceCulling`'s enum definition, not `UiState` itself — it's a pure function of a dataset's atom count, not app/UI logic. The only caller is `dataset::ViewerDataset::new`, which uses it to initialize `draw_preset`/`draw_mesh`/`culling` — all three live on `ViewerDataset` itself, editable afterward via the Complex panel, exactly like any other per-dataset fact; `app.rs` never touches render policy or these fields at all, by design — see `panels/complex_controls.rs` for where they're read/written instead.)
+Dependency order, low to high (as declared in `lib.rs`): `platform` → `camera`, `console`, `state` → `dataset` → `workspace`, `render`, `action` → `style` → `meshes` → `viewport` → `ui` → `app`. `loader`, `ccd`, `jobs`, `session`, `config`, `export` are I/O edges used by `app` and `main`. Lower layers never import higher ones. Per-dataset render defaults (`draw_preset`, `draw_mesh`, `culling`) live on `ViewerDataset`, initialized from its atom count (`display_defaults_for` in `dataset.rs`) and edited afterwards from the UI; `app.rs` never owns them.
 
 Per frame, `SmorgasprotApp::update`:
 1. Advances tweens and the console clock (the status-bar banner expires on its own), and writes any pending PNG capture. A transparent PNG is captured on a later frame drawn with no viewport background (`UiState::transparent_capture`, read through `UiState::backdrop`) and a transparent clear colour, with the side panels' edge tabs hidden; colours derived from the background keep using the palette's.
@@ -144,22 +169,15 @@ Per frame, `SmorgasprotApp::update`:
 5. Draws the viewport. Only `viewport.rs` mutates camera and selection; scenes only paint. In Sandwich a click picks, by priority, an atom (selecting it and its residue), a contact edge (`Selection::selected_edge`, by its endpoints' global atoms), a residue territory (`selected_residue`), or background (clearing the selection); `cartography_scene::pick` decides, and only what is drawn can be picked. Highlights are one rule: after the scene, `paint_highlights` outlines the selected atom, contact (a capsule outline) and territory thick, and whatever a click would select (the same per-frame `pick`) thin in `ViewParams::highlight_color`, and selected fills are tinted toward that colour (`palette::tint`; half as much when only hovered), which shows on light and dark colours alike; widths and tint strength are `HighlightParams`.
 6. Applies the queued actions.
 
-Cartoon ribbons, atom spheres, and interface boundary/envelope/negative meshes are CPU-projected
-and painted as one depth-sorted `egui::Mesh` per frame (`DrawList`). Chain molecular surfaces
-instead render on a dedicated `wgpu` pipeline (`viewport/gpu_surface.rs`) with a real,
-per-dataset depth buffer: a chain at effectively opaque alpha (`>= 0.999`) uses a normal
-depth-tested, depth-writing pipeline (so triangle submission order never matters — this is what
-guarantees alpha-1 chains actually occlude each other and themselves); a translucent chain
-depth-*tests* but doesn't depth-*write*, so it's still correctly hidden behind nearer opaque
-geometry without fighting other translucent fragments for the z-buffer, at the cost of blending
-overlapping translucent layers in draw order rather than true back-to-front order (an earlier
-attempt used Weighted Blended OIT instead; reverted; see the module's header comment for why it
-can't guarantee opacity). The result is composited as one textured quad under the `DrawList`
-layer; `complex_scene` falls back to the CPU triangle path for surfaces when no wgpu backend is
-available, when the backend preference is CPU, or under Auto on an OpenGL/WebGL2 adapter
-(`GpuSurfaceRenderer::enabled_for`; GPU surfaces currently render blank on WebGL2). The two don't yet depth-test against each other (the GPU quad is always painted
-first), and moving every Complex-tab primitive onto that same GPU target is tracked as future
-work (`docs/roadmap.md`, Phase 4.1 item 9).
+3D geometry (meshes, polygons, lines, sphere impostors) renders through
+`render::GpuSurfaceRenderer` (`render/surface.rs`) into one shared, depth-tested offscreen
+target: opaque geometry first, then translucent geometry resolved by the user's
+`TransparencyMode` — weighted blended OIT (`Wboit`), exact `DepthPeeling`, or `CentroidSorted` —
+then screen-space silhouette outlines. `Wboit` falls back to depth peeling when the adapter can't
+blend `Rgba16Float`. Scenes fall back to a CPU-projected, depth-sorted `egui::Mesh`
+(`viewport::draw_list::DrawList`) when the backend preference is CPU, or under Auto on an
+OpenGL/WebGL2 adapter, where GPU surfaces currently render blank
+(`GpuSurfaceRenderer::enabled_for`).
 
 ## Parameters
 
@@ -169,7 +187,6 @@ Every tunable number is a field in a `param_group!` struct: one declaration give
 - `ViewParams` (app, `state/view_params.rs`): `lenses`, `render`, `navigation`. Applied live.
 - Layout chrome (gizmo geometry, panel widths) and physical constants (element radii) stay `const`.
 
-Defaults reproduce the reference pipeline; the HTML export at defaults is a byte-identical regression check.
 
 ## Persistence
 
@@ -179,7 +196,8 @@ Open, drag-and-drop, or the welcome screen's example open one. A session holds t
 file's decompressed text, its `AnalysisParams`, its interface definitions (`InterfacePartition`
 rules; atom membership is re-derived on open), the active interface, the presentation settings
 tuned in the popovers (surface detail and culling, sheet, cavity and contour meshing; reapplied to
-the active interface), and the view (the shown tab and each tab's camera, plus Sandwich's label text and styling). No meshes or results
+the active interface), the CCD definition of every component the structure uses (which take
+precedence on open, so the chemistry is reproduced exactly), and the view (the shown tab and each tab's camera, plus Sandwich's label text and styling). No meshes or results
 are stored: opening one rebuilds everything with the saved parameters, so it reproduces the
 analysis on any machine. Sessions carry `format_version` and use `#[serde(default)]`, so older
 files keep loading as fields are added; a newer format is refused. Other view state (layers, styling)
@@ -194,4 +212,4 @@ defaults apply only to structures opened afterwards.
 ## Targets
 
 - **Native**: `cargo run [-- FILE --group-a A --group-b C]`. File dialogs via `rfd` (xdg-portal on Linux).
-- **WASM** (dev builds; `web/index.html` + `.github/workflows/ci.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the example session is embedded; Save Session downloads the file. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.
+- **WASM** (dev builds; `web/index.html` + `.github/workflows/pages.yml` → GitHub Pages): same `SmorgasprotApp`; jobs run inline; files arrive by drag-and-drop, the browser file picker, or PDB fetch (kept in memory, never saved), and the example session is embedded; Save Session downloads the file. Renders via WebGPU, else WebGL2 (WBOIT unavailable there; falls back to depth peeling). Web config isn't persisted, so `?backend=auto|wgpu|webgl2|cpu` picks the backend at startup.

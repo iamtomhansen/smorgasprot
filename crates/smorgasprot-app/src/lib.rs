@@ -4,6 +4,7 @@
 pub mod action;
 pub mod app;
 pub mod camera;
+pub mod ccd;
 pub mod config;
 pub mod console;
 pub mod dataset;

@@ -24,6 +24,15 @@ pub enum Action {
     Jobs(JobAction),
     /// Handled by [`crate::session::apply`].
     Session(SessionAction),
+    /// Handled by [`crate::ccd::CcdStore`].
+    Ccd(CcdAction),
+}
+
+/// The Chemical Component Dictionary outside memory.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CcdAction {
+    /// Download the whole dictionary into the definition folder (native).
+    DownloadDictionary,
 }
 
 /// Session files; opening one goes through [`LoadAction`].

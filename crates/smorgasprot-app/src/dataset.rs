@@ -4,6 +4,7 @@ use crate::platform::files::InputFile;
 use crate::state::SurfaceCulling;
 use glam::{Vec2, Vec3};
 use std::sync::Arc;
+use smorgasprot_core::chemistry::ccd::CcdLibrary;
 use smorgasprot_core::mesh::SurfaceMesh;
 use smorgasprot_core::structure::{AtomIdx, ChainIdx, ChainName, Element, ResidueIdx, Structure};
 use smorgasprot_core::{
@@ -218,6 +219,9 @@ pub struct ViewerDataset {
     pub default_origin: [f32; 3],
     /// Source complex structure (retained in-memory for live recomputation).
     pub complex: Option<Arc<Structure>>,
+    /// The CCD definitions of the components `complex` uses, as far as they are known: from its
+    /// session, or added after load by `CcdStore::provide`. Saved into sessions.
+    pub components: CcdLibrary,
     /// Immutable analytical parameters used to compute scientific maps, stats, and void volumes.
     analysis_params: AnalysisParams,
     /// Unit tessellation preset; decided at construction by `display_defaults_for`, debounced
@@ -317,6 +321,7 @@ impl ViewerDataset {
             active_interface,
             default_origin: complex_centroid(structure),
             complex: Some(Arc::new(structure.clone())),
+            components: CcdLibrary::new(),
             analysis_params: analysis_params.clone(),
             draw_preset: initial_preset,
             draw_mesh: initial_draw_surface.clone(),

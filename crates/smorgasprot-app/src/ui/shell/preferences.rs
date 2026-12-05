@@ -73,6 +73,7 @@ pub fn show(
                 ui.add_space(6.0);
                 ui.label(RichText::new("Loading").strong());
                 param_collapsing(ui, "loading", &mut config.fetch, false, |_| {});
+                ccd_section(ui, &mut config.ccd, actions);
                 ui.add_space(6.0);
                 ui.label(RichText::new("Analysis Defaults (applies on next load)").strong());
                 for group in config.analysis.groups_mut() {
@@ -179,6 +180,32 @@ fn restart_notice(ui: &mut Ui, backend: RenderBackend) {
             let _ = window.location().set_search(&search);
         }
     }
+}
+
+/// The chemical component settings, plus (native) the resolved folder and a whole-dictionary
+/// download.
+fn ccd_section(ui: &mut Ui, params: &mut crate::platform::ccd::CcdParams, actions: &mut Vec<Action>) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let (folder, can_save) = (crate::platform::ccd::local::dir(params), params.save_downloads);
+    param_collapsing(ui, "loading", params, false, |ui| {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match folder {
+                Some(dir) => ui.small(format!("Folder: {}", dir.display())),
+                None => ui.small("No folder: set one, or HOME or XDG_CACHE_HOME."),
+            };
+            let button = egui::Button::new("Download whole dictionary");
+            let response = ui
+                .add_enabled(can_save, button)
+                .on_hover_text("Every CCD definition: ~120 MB to download, ~165 MB on disk as one indexed file")
+                .on_disabled_hover_text("Turn on saving definitions to disk first");
+            if response.clicked() {
+                actions.push(Action::Ccd(crate::action::CcdAction::DownloadDictionary));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (ui, actions);
+    });
 }
 
 fn param_collapsing(ui: &mut Ui, scope: &str, group: &mut dyn ParamGroup, default_open: bool, extra: impl FnOnce(&mut Ui)) {

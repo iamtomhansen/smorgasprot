@@ -204,9 +204,11 @@ fn spawn_session(ctx: &egui::Context, jobs: &mut JobQueue, file: InputFile) {
         let active = session.active_interface;
         let view = std::mem::take(&mut session.view);
         let presentation = session.presentation.take();
+        let components = session.take_components();
         let (spec, analysis) = session.into_spec();
         let saved = spec.partitions.len();
         let mut dataset = load(&spec, &analysis, cancel)?.dataset;
+        dataset.components = components;
         if dataset.interfaces.len() != saved {
             return Err(format!("Couldn't rebuild the interfaces saved in {}", file.name));
         }

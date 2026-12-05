@@ -2,7 +2,8 @@
 //! lays out the panels. Each frame: advance animations, draw panels, then route queued `Action`s
 //! to their domain's handler.
 
-use crate::action::{Action, LoadAction};
+use crate::action::{Action, CcdAction, LoadAction};
+use crate::ccd::CcdStore;
 use crate::config::{self, AppConfig, ConfigWatcher, StartupConfig};
 use crate::dataset::ViewerDataset;
 use crate::export::Exporter;
@@ -36,6 +37,8 @@ pub struct SmorgasprotApp {
     startup_rendering: RenderingSettings,
     config_watcher: ConfigWatcher,
     jobs: JobQueue,
+    /// Chemical component definitions the open datasets use.
+    ccd: CcdStore,
     exporter: Exporter,
     /// `None` on the glow escape hatch or a wgpu init failure; `complex_scene` falls back to
     /// its CPU `DrawList` path for surfaces in that case (the "GPU check").
@@ -57,15 +60,25 @@ impl SmorgasprotApp {
         if let Some(warning) = warning {
             state.console.warning(warning);
         }
-        Self {
+        let mut app = Self {
             workspace: Workspace::new(datasets),
             state,
             config,
             startup_rendering,
             config_watcher: ConfigWatcher::new(path),
             jobs: JobQueue::default(),
+            ccd: CcdStore::new(),
             exporter: Exporter::default(),
             gpu_surfaces,
+        };
+        app.provide_components(&cc.egui_ctx);
+        app
+    }
+
+    /// Gives every open dataset the chemical component definitions it lacks.
+    fn provide_components(&mut self, ctx: &Context) {
+        for ds in self.workspace.datasets_mut() {
+            self.ccd.provide(ds, ctx, &mut self.jobs, &self.config.ccd, &mut self.state.console);
         }
     }
 
@@ -81,6 +94,10 @@ impl SmorgasprotApp {
             Action::Config(a) => config::apply(a, &mut self.config, &mut self.config_watcher, &mut self.state),
             Action::Jobs(a) => self.jobs.apply(a, &mut self.state.console),
             Action::Session(a) => session::apply(a, &self.workspace, &mut self.state),
+            Action::Ccd(CcdAction::DownloadDictionary) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.ccd.download_dictionary(ctx, &mut self.jobs, &self.config.ccd, &mut self.state.console);
+            }
         }
     }
 
@@ -89,6 +106,7 @@ impl SmorgasprotApp {
         match result {
             Ok(JobOutput::Opened { datasets, elapsed, view }) => {
                 self.workspace.open(datasets, elapsed, view, &mut self.state);
+                self.provide_components(ctx);
             }
             Ok(JobOutput::InterfaceBuilt { dataset, target, interface, elapsed }) => {
                 self.workspace.finish_interface(dataset, target, *interface, elapsed, &mut self.state);
@@ -100,6 +118,17 @@ impl SmorgasprotApp {
                 if let Some(file) = file {
                     self.apply(Action::Load(LoadAction::Files(vec![file])), ctx);
                 }
+            }
+            Ok(JobOutput::Components { dataset, downloads }) => {
+                let datasets = self.workspace.datasets_mut();
+                self.ccd.finish_downloads(datasets, dataset, downloads, &self.config.ccd, &mut self.state.console);
+            }
+            Ok(JobOutput::DictionaryInstalled { components, dir, elapsed }) => {
+                let message = format!("Saved {components} chemical component definitions to {}", dir.display());
+                self.state.console.success_after(message, elapsed);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.ccd.dictionary_installed();
+                self.provide_components(ctx);
             }
             Err(e) => self.state.console.error(e),
         }

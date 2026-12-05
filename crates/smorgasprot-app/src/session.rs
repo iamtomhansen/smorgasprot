@@ -21,6 +21,8 @@ use smorgasprot_core::interface::uv_mesh::InterfaceMeshParams;
 use smorgasprot_core::geometry::GeodesicPreset;
 use smorgasprot_core::mesh::SurfaceParams;
 use smorgasprot_core::structure::decode_structure_text;
+use smorgasprot_core::chemistry::ccd::{CcdLibrary, ComponentId};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::sync::Arc;
 
@@ -48,6 +50,11 @@ pub struct Session {
     pub presentation: Option<SessionPresentation>,
     #[serde(default)]
     pub view: SessionView,
+    /// The CCD definition (verbatim `data_` block) of every component the structure uses that
+    /// was known when saved. They take precedence over the app's own on open, so the session
+    /// reopens with exactly the chemistry it was saved with, offline and in the browser too.
+    #[serde(default)]
+    pub components: BTreeMap<ComponentId, String>,
     /// Last, so the recipe above stays readable at the top of the file.
     pub structure: SessionStructure,
 }
@@ -194,6 +201,7 @@ impl Session {
             active_interface: ds.active_interface,
             presentation: Some(SessionPresentation::capture(ds)),
             view: SessionView::capture(state),
+            components: ds.components.iter().map(|(id, block)| (id.clone(), block.to_owned())).collect(),
             structure: SessionStructure { file_name: strip_gz(&ds.source.name).to_owned(), text },
         })
     }
@@ -222,6 +230,16 @@ impl Session {
             ));
         }
         Ok(session)
+    }
+
+    /// The embedded definitions as a library (take before [`Self::into_spec`]).
+    pub fn take_components(&mut self) -> CcdLibrary {
+        let mut library = CcdLibrary::new();
+        for block in std::mem::take(&mut self.components).values() {
+            // A block that doesn't read is left out; the app then provides the component itself.
+            let _ = library.add_bytes("session", block.as_bytes());
+        }
+        library
     }
 
     /// What to load, and the analysis parameters it was saved with (take `view` first).
@@ -315,6 +333,7 @@ mod tests {
             active_interface: Some(0),
             presentation: None,
             view: SessionView { tab: WorkspaceTab::Garnish, garnish_syncs_with_slice: false, ..SessionView::default() },
+            components: BTreeMap::from([(ComponentId::new("HOH"), "data_HOH\n_chem_comp.id HOH\n".to_owned())]),
             structure: SessionStructure { file_name: "x.cif".to_owned(), text: "data_x\n".to_owned() },
         }
     }
@@ -328,6 +347,9 @@ mod tests {
         assert_eq!(back.structure.text, "data_x\n");
         assert_eq!(back.active_interface, Some(0));
         assert_eq!(back.view, session(FORMAT_VERSION).view);
+        let mut back = back;
+        let components = back.take_components();
+        assert_eq!(components.block_text(&ComponentId::new("HOH")), Some("data_HOH\n_chem_comp.id HOH\n"));
     }
 
     #[test]

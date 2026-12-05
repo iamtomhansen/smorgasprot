@@ -14,6 +14,7 @@
 //! - Add support for alternate loop and sheet types from DSSP (PPII, beta-hairpin, etc.)
 
 use crate::chemistry::amino_acids::ResidueKind;
+use crate::chemistry::ccd::ComponentId;
 use glam::Vec3;
 pub use pdbtbx::Element;
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,17 @@ pub struct Structure {
 }
 
 impl Structure {
+    /// The CCD component ID of every residue (its `res_name`), sorted and deduplicated. These
+    /// are the definitions this structure needs from a [`crate::chemistry::ccd::CcdLibrary`].
+    pub fn component_ids(&self) -> std::collections::BTreeSet<ComponentId> {
+        self.residues
+            .iter()
+            .filter_map(|res| std::str::from_utf8(&res.res_name).ok())
+            .map(ComponentId::new)
+            .filter(|id| !id.as_str().is_empty())
+            .collect()
+    }
+
     /// Returns the atom record for the given atom id.
     #[inline]
     pub fn atom(&self, idx: AtomIdx) -> &AtomRecord {

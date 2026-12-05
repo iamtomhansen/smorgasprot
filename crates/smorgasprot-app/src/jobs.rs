@@ -10,6 +10,7 @@
 //! result, and flags its [`CancelToken`] so the work can stop at its next checkpoint.
 
 use crate::action::JobAction;
+use crate::ccd::ComponentDownloads;
 use crate::console::Console;
 use crate::dataset::{InterfaceTarget, InterfaceViewData, ViewerDataset};
 use crate::platform::files::InputFile;
@@ -28,6 +29,11 @@ pub enum JobOutput {
     /// A file ready to load: chosen in the browser's picker (`None` if dismissed) or downloaded.
     /// `warning` notes anything that went wrong on the way without stopping the load.
     Received { file: Option<InputFile>, warning: Option<String> },
+    /// Chemical component definitions downloaded for the dataset with instance id `dataset`.
+    Components { dataset: u64, downloads: ComponentDownloads },
+    /// The whole CCD saved into the definition folder `dir`: how many components, and how long
+    /// it took.
+    DictionaryInstalled { components: usize, dir: std::path::PathBuf, elapsed: Duration },
 }
 
 /// A unit of background work; `Err` carries a user-facing message.
@@ -46,6 +52,10 @@ pub enum JobKind {
     Interface,
     /// Waiting on a file picker.
     Pick,
+    /// Downloading chemical component definitions for an opened structure.
+    Components,
+    /// Downloading the whole Chemical Component Dictionary.
+    Dictionary,
 }
 
 /// Set when the user cancels; work checks it between stages.

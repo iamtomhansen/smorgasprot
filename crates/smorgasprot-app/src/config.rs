@@ -2,6 +2,7 @@
 //! Stores rendering, view, and analysis settings in RON while keeping session state separate.
 
 use crate::action::ConfigAction;
+use crate::platform::ccd::CcdParams;
 use crate::platform::fetch::FetchParams;
 use crate::state::{RenderingSettings, UiState, ViewParams};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,7 @@ pub struct AppConfig {
     pub view: ViewParams,
     pub analysis: AnalysisParams,
     pub fetch: FetchParams,
+    pub ccd: CcdParams,
 }
 
 /// Startup config load outcome, carrying the resolved target path and any non-fatal warning.
@@ -203,6 +205,17 @@ pub fn resolve_config_path(explicit: Option<&Path>) -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|s| !s.is_empty())
         .map(|home| PathBuf::from(home).join(".config").join(APP_DIR_NAME).join(USER_CONFIG_NAME))
+}
+
+/// `$XDG_CACHE_HOME/smorgasprot/<subdir>`, else `~/.cache/smorgasprot/<subdir>`: the default
+/// home of downloads the app keeps (PDB entries, CCD definitions).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn user_cache_dir(subdir: &str) -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").filter(|s| !s.is_empty()).map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(cache.join(APP_DIR_NAME).join(subdir))
 }
 
 /// Reads a config file, returning `Ok(None)` if missing, or `Err` if invalid.

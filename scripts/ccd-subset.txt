@@ -1,0 +1,220 @@
+# CCD components bundled into the app (assets/ccd/subset.cif.gz) and loaded at runtime,
+# built by scripts/build-ccd-subset.py. One component ID per line; text after `#` is
+# ignored. Names are the CCD's `_chem_comp.name`. Every amino-acid protonation/terminal
+# variant (aa-variants-v1.cif) is added on top of this list automatically.
+#
+# The full CCD files can be found at: https://www.wwpdb.org/data/ccd
+
+# Standard amino acids
+ALA  # alanine
+ARG  # arginine
+ASN  # asparagine
+ASP  # aspartic acid
+CYS  # cysteine
+GLN  # glutamine
+GLU  # glutamic acid
+GLY  # glycine
+HIS  # histidine
+ILE  # isoleucine
+LEU  # leucine
+LYS  # lysine
+MET  # methionine
+PHE  # phenylalanine
+PRO  # proline
+SER  # serine
+THR  # threonine
+TRP  # tryptophan
+TYR  # tyrosine
+VAL  # valine
+SEC  # selenocysteine
+PYL  # pyrrolysine
+UNK  # unknown amino acid
+
+# Common modified residues and terminal caps
+MSE  # selenomethionine
+SEP  # phosphoserine
+TPO  # phosphothreonine
+PTR  # O-phosphotyrosine
+HYP  # 4-hydroxyproline
+PCA  # pyroglutamic acid
+CSO  # S-hydroxycysteine
+CME  # S,S-(2-hydroxyethyl)thiocysteine
+KCX  # lysine NZ-carboxylic acid
+MLY  # N-dimethyl-lysine
+M3L  # N-trimethyllysine
+ALY  # N(6)-acetyllysine
+CSD  # 3-sulfinoalanine
+OCS  # cysteinesulfonic acid
+NEP  # N1-phosphonohistidine
+HIC  # 4-methyl-histidine
+LLP  # lysine-pyridoxal-5'-phosphate Schiff base
+CGU  # gamma-carboxy-glutamic acid
+FME  # N-formylmethionine
+ACE  # acetyl group
+NH2  # amino group
+
+# Nucleotides
+A    # adenosine-5'-monophosphate
+C    # cytidine-5'-monophosphate
+G    # guanosine-5'-monophosphate
+U    # uridine-5'-monophosphate
+DA   # 2'-deoxyadenosine-5'-monophosphate
+DC   # 2'-deoxycytidine-5'-monophosphate
+DG   # 2'-deoxyguanosine-5'-monophosphate
+DT   # thymidine-5'-monophosphate
+DU   # 2'-deoxyuridine-5'-monophosphate
+I    # inosinic acid
+DI   # 2'-deoxyinosine-5'-monophosphate
+N    # unknown ribonucleotide
+ATP  # adenosine-5'-triphosphate
+ADP  # adenosine-5'-diphosphate
+AMP  # adenosine monophosphate
+ANP  # phosphoaminophosphonic acid-adenylate ester (AMP-PNP)
+ACP  # phosphomethylphosphonic acid adenylate ester (AMP-PCP)
+GTP  # guanosine-5'-triphosphate
+GDP  # guanosine-5'-diphosphate
+GMP  # guanosine
+GNP  # phosphoaminophosphonic acid-guanylate ester (GMP-PNP)
+CTP  # cytidine-5'-triphosphate
+UTP  # uridine 5'-triphosphate
+TTP  # thymidine-5'-triphosphate
+
+# Water and solvents
+HOH  # water
+DOD  # deuterated water
+DMS  # dimethyl sulfoxide
+EOH  # ethanol
+MOH  # methanol
+IPA  # isopropyl alcohol
+ACN  # acetone
+CCN  # acetonitrile
+DMF  # dimethylformamide
+DIO  # 1,4-diethylene dioxide (dioxane)
+
+# Buffers and crystallization additives
+GOL  # glycerol
+EDO  # 1,2-ethanediol
+PEG  # di(hydroxyethyl)ether
+PGE  # triethylene glycol
+PG4  # tetraethylene glycol
+1PE  # pentaethylene glycol
+P6G  # hexaethylene glycol
+MPD  # (4S)-2-methyl-2,4-pentanediol
+MRD  # (4R)-2-methylpentane-2,4-diol
+TRS  # tris
+EPE  # HEPES
+MES  # MES
+BTB  # bis-tris
+CIT  # citric acid
+FLC  # citrate anion
+ACT  # acetate ion
+ACY  # acetic acid
+FMT  # formic acid
+IMD  # imidazole
+BME  # beta-mercaptoethanol
+DTT  # dithiothreitol
+TCE  # TCEP
+URE  # urea
+GAI  # guanidine
+BEN  # benzamidine
+
+# Ions and salts
+NA   # sodium ion
+K    # potassium ion
+LI   # lithium ion
+RB   # rubidium ion
+CS   # cesium ion
+MG   # magnesium ion
+CA   # calcium ion
+SR   # strontium ion
+BA   # barium ion
+ZN   # zinc ion
+FE   # Fe(III) ion
+FE2  # Fe(II) ion
+CU   # copper(II) ion
+CU1  # copper(I) ion
+MN   # manganese(II) ion
+CO   # cobalt(II) ion
+NI   # nickel(II) ion
+CD   # cadmium ion
+HG   # mercury(II) ion
+PT   # platinum(II) ion
+AU   # gold ion
+AG   # silver ion
+PB   # lead(II) ion
+CL   # chloride ion
+BR   # bromide ion
+IOD  # iodide ion
+F    # fluoride ion
+SO4  # sulfate ion
+PO4  # phosphate ion
+2HP  # dihydrogenphosphate ion
+PI   # hydrogenphosphate ion
+NO3  # nitrate ion
+NH4  # ammonium ion
+SCN  # thiocyanate ion
+AZI  # azide ion
+CO3  # carbonate ion
+CAC  # cacodylate ion
+MLI  # malonate ion
+TAR  # D(-)-tartaric acid
+SIN  # succinic acid
+
+# Glycans
+NAG  # N-acetyl-beta-D-glucosamine
+NDG  # N-acetyl-alpha-D-glucosamine
+GAL  # beta-D-galactopyranose
+GLA  # alpha-D-galactopyranose
+GLC  # alpha-D-glucopyranose
+BGC  # beta-D-glucopyranose
+MAN  # alpha-D-mannopyranose
+BMA  # beta-D-mannopyranose
+FUC  # alpha-L-fucopyranose
+FUL  # beta-L-fucopyranose
+SIA  # N-acetyl-alpha-neuraminic acid
+SLB  # N-acetyl-beta-neuraminic acid
+XYS  # alpha-D-xylopyranose
+XYP  # beta-D-xylopyranose
+NGA  # N-acetyl-beta-D-galactosamine
+A2G  # N-acetyl-alpha-D-galactosamine
+GCU  # alpha-D-glucopyranuronic acid
+IDS  # 2-O-sulfo-alpha-L-idopyranuronic acid
+FRU  # beta-D-fructofuranose
+SUC  # sucrose
+TRE  # trehalose
+LAT  # beta-lactose
+MAL  # maltose
+
+# Cofactors
+HEM  # protoporphyrin IX containing Fe (heme b)
+HEC  # heme c
+HEA  # heme a
+NAD  # NAD+
+NAI  # NADH
+NAP  # NADP+
+NDP  # NADPH
+FAD  # flavin-adenine dinucleotide
+FMN  # flavin mononucleotide
+SAM  # S-adenosylmethionine
+SAH  # S-adenosyl-L-homocysteine
+COA  # coenzyme A
+ACO  # acetyl coenzyme A
+PLP  # pyridoxal-5'-phosphate
+TPP  # thiamine diphosphate
+BTN  # biotin
+CLA  # chlorophyll a
+FES  # Fe2/S2 cluster
+SF4  # Fe4/S4 cluster
+F3S  # Fe3/S4 cluster
+GSH  # glutathione
+RET  # retinal
+
+# Lipids and detergents
+CLR  # cholesterol
+Y01  # cholesterol hemisuccinate
+PLM  # palmitic acid
+OLA  # oleic acid
+MYR  # myristic acid
+LMT  # dodecyl-beta-D-maltoside (DDM)
+BOG  # octyl beta-D-glucopyranoside
+LDA  # lauryl dimethylamine-N-oxide (LDAO)
