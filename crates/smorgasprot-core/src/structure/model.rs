@@ -279,9 +279,13 @@ pub enum BondOrder {
 /// A single covalent bond between two heavy atoms.
 #[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Bond {
+    /// Dense index into `Structure::atoms` (0-based) of the first atom in the bond.
     pub a: AtomIdx,
+    /// Dense index into `Structure::atoms` (0-based) of the second atom in the bond.
     pub b: AtomIdx,
+    /// Classification of the bond (backbone, sidechain, disulfide, other).
     pub kind: BondKind,
+    /// Covalent bond multiplicity / aromaticity (single, double, triple, aromatic).
     #[serde(default)]
     pub order: BondOrder,
 }
