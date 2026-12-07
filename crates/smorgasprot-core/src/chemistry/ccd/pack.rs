@@ -2,7 +2,7 @@
 //! index of where each member starts, so one definition is read with a single seek.
 //!
 //! ## Summary
-//! A pack is two files:
+//! A [`CcdPack`] is two files on disk:
 //! - **Data** (`<name>.cif.gz`): concatenated gzip members, one per component definition, each
 //!   carrying its component ID as the gzip file name (RFC 1952 `FNAME`). As a whole it is an
 //!   ordinary multi-member gzip, so `zcat` or any CIF reader sees a CCD dictionary.
@@ -11,8 +11,8 @@
 //!   `ID<TAB>offset<TAB>length<TAB>modified`, giving the member's byte offset and compressed
 //!   length in the data file and the definition's `_chem_comp.pdbx_modified_date`.
 //!
-//! Both files only grow: [`CcdPack::append`] adds members and then their rows, and a later row
-//! for an ID replaces an earlier one. [`CcdPack::create`] writes a whole pack (e.g. a full
+//! Both are written in pieces: [`CcdPack::append`] adds members and then their rows, and a later
+//! row for an ID replaces an earlier one. [`CcdPack::create`] writes a whole pack (e.g. a full
 //! dictionary release) in one pass. [`CcdPack::get`] reads one definition; [`CcdPack::open`]
 //! loads an index, rebuilding it from the data file if it is missing
 //! ([`CcdPack::rebuild_index`]).
@@ -150,6 +150,23 @@ impl PackIndex {
     }
 }
 
+/// File identity used by [`CcdPack::refresh`] to notice changes by other writers.
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+/// Length and modification time of `path`, or `None` if it doesn't exist / can't be stat'd.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+/// Removes `path` if it exists, ignoring `NotFound`.
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// A pack on disk and its loaded index.
 #[derive(Clone, Debug)]
 pub struct CcdPack {
@@ -159,8 +176,8 @@ pub struct CcdPack {
     index_path: PathBuf,
     /// The index as last read or written by this handle.
     index: PackIndex,
-    /// Length of the index file when `index` was read, to notice other writers' rows.
-    index_len: u64,
+    /// Size and mtime of the index file when `index` was read, to notice other writers' changes.
+    index_stamp: Option<FileStamp>,
 }
 
 impl CcdPack {
@@ -179,11 +196,12 @@ impl CcdPack {
             Ok(text) => {
                 let index = PackIndex::parse(&text)
                     .map_err(|e| format!("{}: {e}", index_path.display()))?;
+                let index_stamp = file_stamp(&index_path);
                 Ok(Self {
                     data_path,
                     index_path,
                     index,
-                    index_len: text.len() as u64,
+                    index_stamp,
                 })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -194,7 +212,7 @@ impl CcdPack {
                         data_path,
                         index_path,
                         index: PackIndex::default(),
-                        index_len: 0,
+                        index_stamp: None,
                     })
                 }
             }
@@ -248,10 +266,7 @@ impl CcdPack {
     /// Re-reads the index if another writer has changed it since it was read. Returns whether
     /// it was re-read.
     pub fn refresh(&mut self) -> Result<bool, String> {
-        let len = std::fs::metadata(&self.index_path)
-            .map(|m| m.len())
-            .unwrap_or(0);
-        if len == self.index_len {
+        if file_stamp(&self.index_path) == self.index_stamp {
             return Ok(false);
         }
         *self = Self::open(self.data_path.clone())?;
@@ -344,7 +359,7 @@ impl CcdPack {
         index_file
             .sync_data()
             .map_err(|e| format!("Failed to write {index_name}: {e}"))?;
-        self.index_len = (text.len() + out.len()) as u64;
+        self.index_stamp = file_stamp(&self.index_path);
         let count = added.len();
         self.index.entries.extend(added);
         Ok(count)
@@ -364,9 +379,8 @@ impl CcdPack {
         let tmp_data = with_suffix(&data_path, &format!(".tmp{}", std::process::id()));
         let tmp_index = Self::index_path_for(&tmp_data);
 
-        // 1. Write both files under temporary names.
-        let written = write_pack(&tmp_data, &tmp_index, provenance, blocks, cancelled);
-        let (index, index_len) = match written {
+        // 1. Write both files under temporary names (atomic write).
+        let index = match write_pack(&tmp_data, &tmp_index, provenance, blocks, cancelled) {
             Ok(done) => done,
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp_data);
@@ -375,19 +389,19 @@ impl CcdPack {
             }
         };
 
-        // 2. Swap them in, the old index first so it never describes the new data.
+        // 2. Remove old files, swap in new ones. To be extra safe, remove index before data, then
+        //    write the data before the index, so the index never goes out of sync.
         let fail = |e: std::io::Error| format!("Failed to replace {}: {e}", data_path.display());
-        match std::fs::remove_file(&index_path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(fail(e)),
-            _ => {}
-        }
+        remove_if_exists(&index_path).map_err(fail)?;
+        remove_if_exists(&data_path).map_err(fail)?;
         std::fs::rename(&tmp_data, &data_path).map_err(fail)?;
         std::fs::rename(&tmp_index, &index_path).map_err(fail)?;
+        let index_stamp = file_stamp(&index_path);
         Ok(Self {
             data_path,
             index_path,
             index,
-            index_len,
+            index_stamp,
         })
     }
 
@@ -437,26 +451,27 @@ impl CcdPack {
         }
         let tmp_index = with_suffix(&index_path, &format!(".tmp{}", std::process::id()));
         let written = std::fs::write(&tmp_index, &text)
+            .and_then(|()| remove_if_exists(&index_path))
             .and_then(|()| std::fs::rename(&tmp_index, &index_path));
         written.map_err(|e| format!("Failed to write {}: {e}", index_path.display()))?;
+        let index_stamp = file_stamp(&index_path);
         Ok(Self {
             data_path,
             index_path,
             index,
-            index_len: text.len() as u64,
+            index_stamp,
         })
     }
 }
 
-/// Writes a complete pack to `data_path` and `index_path`, returning its index and the index
-/// file's length.
+/// Writes a complete pack to `data_path` and `index_path`, returning its index.
 fn write_pack(
     data_path: &Path,
     index_path: &Path,
     provenance: Vec<(String, String)>,
     blocks: impl IntoIterator<Item = Result<(ComponentId, String), String>>,
     cancelled: impl Fn() -> bool,
-) -> Result<(PackIndex, u64), String> {
+) -> Result<PackIndex, String> {
     let fail = |e: std::io::Error| format!("Failed to write {}: {e}", data_path.display());
     let mut data = BufWriter::new(File::create(data_path).map_err(fail)?);
     let provenance = provenance
@@ -491,7 +506,7 @@ fn write_pack(
     let mut index_file = File::create(index_path).map_err(index_fail)?;
     index_file.write_all(text.as_bytes()).map_err(index_fail)?;
     index_file.sync_all().map_err(index_fail)?;
-    Ok((index, text.len() as u64))
+    Ok(index)
 }
 
 /// Compresses one definition into a gzip member named for its component.

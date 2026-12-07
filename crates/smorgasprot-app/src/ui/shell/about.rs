@@ -16,7 +16,9 @@ pub fn show(ctx: &Context, state: &mut UiState) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some(tex) = icons::app_icon_texture(ctx) {
-                    ui.add(egui::Image::new((tex.id(), Vec2::splat(ABOUT_ICON_SIZE_PX))));
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ABOUT_ICON_SIZE_PX), egui::Sense::hover());
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
                     ui.add_space(10.0);
                 }
                 ui.vertical(|ui| {

@@ -119,7 +119,7 @@ impl CcdStore {
 
         // 2. The newest local definition of each.
         #[cfg(not(target_arch = "wasm32"))]
-        self.open_packs(params, console);
+        self.sync_packs(params, console);
         let mut unresolved = Vec::new();
         for id in missing {
             match self.find(&id, console) {
@@ -186,38 +186,27 @@ impl CcdStore {
         }
     }
 
-    /// Opens the packs in the configured folder (if it changed), and picks up definitions other
-    /// instances of the app have saved since.
+    /// Synchronizes `self.packs` with the configured definition folder on disk: switches folders
+    /// if the setting changed, opens packs that appeared since last check, refreshes existing ones,
+    /// and clears packs whose files were removed.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_packs(&mut self, params: &CcdParams, console: &mut Console) {
+    fn sync_packs(&mut self, params: &CcdParams, console: &mut Console) {
         use crate::platform::ccd::local;
-        use smorgasprot_core::chemistry::ccd::pack::CcdPack;
         let Some(dir) = local::dir(params) else {
             self.packs = None;
             return;
         };
-        let open = |path: std::path::PathBuf, console: &mut Console| {
-            if !path.exists() && !CcdPack::index_path_for(&path).exists() {
-                return None;
-            }
-            CcdPack::open(path).map_err(|e| console.warning(format!("Couldn't read saved definitions: {e}"))).ok()
-        };
-        match &mut self.packs {
-            Some(packs) if packs.dir == dir => {
-                if let Some(Err(e)) = packs.downloads.as_mut().map(|pack| pack.refresh()) {
-                    console.warning(format!("Couldn't reread saved definitions: {e}"));
-                }
-            }
-            _ => {
-                let downloads = open(local::downloads_path(&dir), console);
-                let dictionary = open(local::dictionary_path(&dir), console);
-                self.packs = Some(Packs { dir, downloads, dictionary });
-            }
+        if self.packs.as_ref().is_none_or(|p| p.dir != dir) {
+            self.packs = Some(Packs { dir: dir.clone(), downloads: None, dictionary: None });
         }
+        let packs = self.packs.as_mut().expect("just initialized");
+        sync_pack(&mut packs.downloads, local::downloads_path(&dir), console);
+        sync_pack(&mut packs.dictionary, local::dictionary_path(&dir), console);
     }
 
     /// Saves downloaded definitions (if `params` allow), gives them to the structure that asked
-    /// (if still open), and reports what wasn't found.
+    /// (if still open), and reports what wasn't found. Returns `true` if the target dataset
+    /// received at least one new definition (the signal to recompute CCD-dependent chemistry).
     pub fn finish_downloads(
         &mut self,
         datasets: &mut [ViewerDataset],
@@ -225,7 +214,7 @@ impl CcdStore {
         downloads: ComponentDownloads,
         params: &CcdParams,
         console: &mut Console,
-    ) {
+    ) -> bool {
         let ComponentDownloads { found, absent, failures } = downloads;
         #[cfg(not(target_arch = "wasm32"))]
         if params.save_downloads
@@ -236,9 +225,12 @@ impl CcdStore {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = params;
+        let mut updated = false;
         if let Some(ds) = datasets.iter_mut().find(|ds| ds.instance_id() == dataset) {
             for (id, block) in &found {
-                let _ = ds.components.add_bytes(id.as_str(), block.as_bytes());
+                if ds.components.add_bytes(id.as_str(), block.as_bytes()).is_ok_and(|n| n > 0) {
+                    updated = true;
+                }
             }
         }
         if !found.is_empty() {
@@ -251,6 +243,7 @@ impl CcdStore {
         if let Some(first) = failures.first() {
             console.warning(format!("Couldn't download {} definitions: {first}", failures.len()));
         }
+        updated
     }
 
     /// Appends `found` to the downloads pack, creating the folder and pack if needed.
@@ -263,7 +256,7 @@ impl CcdStore {
     ) -> Result<(), String> {
         use crate::platform::ccd::local;
         use smorgasprot_core::chemistry::ccd::pack::CcdPack;
-        self.open_packs(params, console);
+        self.sync_packs(params, console);
         let packs = self.packs.as_mut().ok_or("no definition folder is set and no home folder was found")?;
         std::fs::create_dir_all(&packs.dir).map_err(|e| format!("couldn't create {}: {e}", packs.dir.display()))?;
         let pack = match &mut packs.downloads {
@@ -328,6 +321,32 @@ impl CcdStore {
 impl Default for CcdStore {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Keeps one pack handle in sync with `path` on disk: opens it if it appeared, refreshes it if
+/// it changed, and clears it if both its data and index files were removed.
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_pack(
+    slot: &mut Option<smorgasprot_core::chemistry::ccd::pack::CcdPack>,
+    path: std::path::PathBuf,
+    console: &mut Console,
+) {
+    use smorgasprot_core::chemistry::ccd::pack::CcdPack;
+    let exists = path.exists() || CcdPack::index_path_for(&path).exists();
+    match (slot.as_mut(), exists) {
+        (Some(_), false) => *slot = None,
+        (Some(pack), true) => {
+            if let Err(e) = pack.refresh() {
+                console.warning(format!("Couldn't reread saved definitions: {e}"));
+            }
+        }
+        (None, true) => {
+            *slot = CcdPack::open(path)
+                .map_err(|e| console.warning(format!("Couldn't read saved definitions: {e}")))
+                .ok();
+        }
+        (None, false) => {}
     }
 }
 

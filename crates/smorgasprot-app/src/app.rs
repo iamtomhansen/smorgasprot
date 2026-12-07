@@ -121,7 +121,8 @@ impl SmorgasprotApp {
             }
             Ok(JobOutput::Components { dataset, downloads }) => {
                 let datasets = self.workspace.datasets_mut();
-                self.ccd.finish_downloads(datasets, dataset, downloads, &self.config.ccd, &mut self.state.console);
+                let _updated = self.ccd.finish_downloads(datasets, dataset, downloads, &self.config.ccd, &mut self.state.console);
+                // TODO(chematic): when `_updated` is true, recompute CCD-dependent bonds/chemistry for `dataset`.
             }
             Ok(JobOutput::DictionaryInstalled { components, dir, elapsed }) => {
                 let message = format!("Saved {components} chemical component definitions to {}", dir.display());

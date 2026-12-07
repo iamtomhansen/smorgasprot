@@ -2614,6 +2614,7 @@ dependencies = [
  "doc-cfg",
  "flate2",
  "indexmap",
+ "rayon",
  "serde",
 ]
 

@@ -158,3 +158,16 @@ pub fn app_icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
     Some(tex)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_icon_decodes_to_rgba() {
+        let (rgba, w, h) = app_icon_rgba().expect("embedded assets/icon.png should decode");
+        assert_eq!((w, h), (256, 256));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(rgba.iter().any(|&b| b > 0));
+    }
+}

@@ -148,9 +148,17 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $exe = "target/${{ matrix.target }}/release/${env:BIN_NAME}.exe"
+          # Sanity-check PE Optional Header Subsystem (2 = WINDOWS_GUI, 3 = WINDOWS_CUI/console).
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+          Write-Host "PE Subsystem: $subsystem (2 = GUI, 3 = Console)"
+          if ($subsystem -ne 2) { throw "Expected WINDOWS_GUI subsystem (2), got $subsystem" }
+
           $stage = "smorgasprot-${{ matrix.name }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${env:BIN_NAME}.exe" "$stage/smorgasprot.exe"
+          Copy-Item $exe "$stage/smorgasprot.exe"
           Copy-Item README.md, LICENSE-MIT, LICENSE-APACHE "$stage/"
           Compress-Archive -Path "$stage" -DestinationPath "${stage}.zip" -Force
           "ARCHIVE=${stage}.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

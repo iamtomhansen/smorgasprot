@@ -57,11 +57,14 @@
 //! - Gzip detection duplicates `structure::ingest::decode_structure_text`; a shared decoder
 //!   below both `chemistry` and `structure` would remove the copy.
 
+// Web builds don't use local storage (for now).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pack;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::OnceLock;
 
 pub use chematic::mol::CcdComponent;
 use chematic::mol::parse_ccd_component;
@@ -124,12 +127,27 @@ impl std::fmt::Display for CcdLookupError {
 
 impl std::error::Error for CcdLookupError {}
 
+/// One loaded component's verbatim CIF block plus its lazily parsed chematic representation.
+#[derive(Clone, Debug)]
+struct CcdEntry {
+    text: Box<str>,
+    parsed: OnceLock<Result<CcdComponent, String>>,
+}
+
+impl CcdEntry {
+    fn new(text: String) -> Self {
+        Self {
+            text: text.into_boxed_str(),
+            parsed: OnceLock::new(),
+        }
+    }
+}
+
 /// The CCD definitions currently loaded in memory, keyed by component ID.
 #[derive(Clone, Debug, Default)]
 pub struct CcdLibrary {
-    /// Each loaded component's `data_` block, verbatim CIF text from its `data_` line up to the
-    /// next block.
-    blocks: BTreeMap<ComponentId, Box<str>>,
+    /// Each loaded component's `data_` block (verbatim CIF text) and lazily cached parse.
+    blocks: BTreeMap<ComponentId, CcdEntry>,
 }
 
 impl CcdLibrary {
@@ -161,7 +179,7 @@ impl CcdLibrary {
         let mut loaded = 0;
         for block in CcdBlocks::new(name, reader)? {
             let (id, text) = block?;
-            self.blocks.insert(id, text.into_boxed_str());
+            self.blocks.insert(id, CcdEntry::new(text));
             loaded += 1;
         }
         Ok(loaded)
@@ -204,18 +222,23 @@ impl CcdLibrary {
 
     /// The verbatim CIF text of `id`'s loaded definition, e.g. for embedding in a session.
     pub fn block_text(&self, id: &ComponentId) -> Option<&str> {
-        self.blocks.get(id).map(|text| &**text)
+        self.blocks.get(id).map(|entry| &*entry.text)
     }
 
-    /// Parses `id`'s loaded definition with chematic. [`CcdLookupError::NotLoaded`] means no
+    /// Returns `id`'s parsed chematic [`CcdComponent`], parsing its CIF block on first access and
+    /// caching the result for subsequent lookups. [`CcdLookupError::NotLoaded`] means no
     /// definition for `id` is loaded.
-    pub fn component(&self, id: &ComponentId) -> Result<CcdComponent, CcdLookupError> {
-        let text = self
-            .block_text(id)
+    pub fn component(&self, id: &ComponentId) -> Result<&CcdComponent, CcdLookupError> {
+        let entry = self
+            .blocks
+            .get(id)
             .ok_or_else(|| CcdLookupError::NotLoaded(id.clone()))?;
-        parse_ccd_component(text).map_err(|e| CcdLookupError::Invalid {
+        let parsed = entry
+            .parsed
+            .get_or_init(|| parse_ccd_component(&entry.text).map_err(|e| e.to_string()));
+        parsed.as_ref().map_err(|message| CcdLookupError::Invalid {
             id: id.clone(),
-            message: e.to_string(),
+            message: message.clone(),
         })
     }
 
@@ -232,7 +255,7 @@ impl CcdLibrary {
 
     /// Every loaded definition as `(ID, verbatim data_ block)`, in ID order.
     pub fn iter(&self) -> impl Iterator<Item = (&ComponentId, &str)> {
-        self.blocks.iter().map(|(id, text)| (id, &**text))
+        self.blocks.iter().map(|(id, entry)| (id, &*entry.text))
     }
 
     /// All loaded component IDs, in sorted order.
