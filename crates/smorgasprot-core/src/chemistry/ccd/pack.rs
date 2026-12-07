@@ -176,7 +176,7 @@ pub struct CcdPack {
     index_path: PathBuf,
     /// The index as last read or written by this handle.
     index: PackIndex,
-    /// Size and mtime of the index file when `index` was read, to notice other writers' changes.
+    /// Size and mtime of the index file when `index` was read, so changes can be noticed.
     index_stamp: Option<FileStamp>,
 }
 
