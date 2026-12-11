@@ -13,9 +13,8 @@
 //!   [`ReadSections::ALL`] (full lossless parsing).
 //! - **Pure data in, pure data out**: Reading from bytes works identically on native and `wasm32`
 //!   targets without filesystem assumptions.
-//! - **Temporary backend**: Coordinate parsing currently delegates through `io::pdbtbx_bridge`
-//!   (`feature = "pdbtbx-backend"`) while `io::mmcif::reader` and `io::pdb::reader` are built on
-//!   top of the native lexers and document layer.
+//! - **100% native parsers**: Both PDBx/mmCIF ([`mmcif`]) and legacy PDB ([`pdb`]) are parsed
+//!   natively with zero external structure-parsing dependencies.
 //!
 //! ## References
 //! - Official PDBx/mmCIF specification: https://mmcif.wwpdb.org/pdbx-mmcif-home-page.html
@@ -23,15 +22,12 @@
 //!   https://doi.org/10.17487/RFC1952
 //!
 //! ## TODO
-//! - Wire `io::mmcif::reader` (Step 2) and native `io::pdb` (Step 3), then remove `pdbtbx_bridge`.
-//! - Implement writers ([`write_string`], [`write_file`]) for round-trip format conversion.
+//! - Implement writers ([`write_string`], [`write_file`]) for round-trip format conversion (Step 4).
 //! - Add future format modules (BinaryCIF `.bcif`, GROMACS `.gro`/`.xtc`, optional `chematic`
 //!   SMILES/MOL/MOL2).
 
 pub mod mmcif;
 pub mod pdb;
-#[cfg(feature = "pdbtbx-backend")]
-mod pdbtbx_bridge;
 
 use std::io::Read as _;
 use std::path::Path;
@@ -60,9 +56,6 @@ impl StructureFormat {
         ("cif", Self::Mmcif),
         ("mmcif", Self::Mmcif),
     ];
-
-    /// Human-readable list of expected extensions for error messages.
-    const EXPECTED_LIST: &'static str = ".pdb, .pdb1, .ent, .cif, .mmcif";
 
     /// Infers the format from a file name, case-insensitively, ignoring a trailing `.gz`.
     pub fn from_file_name(name: &str) -> Option<Self> {
@@ -185,6 +178,7 @@ impl ReadSections {
         if self.crystal
             && (category.eq_ignore_ascii_case("cell")
                 || category.eq_ignore_ascii_case("symmetry")
+                || category.eq_ignore_ascii_case("space_group")
                 || category.eq_ignore_ascii_case("atom_sites")
                 || category.eq_ignore_ascii_case("database_PDB_matrix")
                 || category.eq_ignore_ascii_case("struct_ncs_oper"))
@@ -310,12 +304,8 @@ pub fn read_bytes(name: &str, bytes: &[u8]) -> Result<Structure> {
 
 /// Reads a structure from in-memory bytes (plain or gzipped) with custom [`ReadOptions`].
 pub fn read_bytes_with(name: &str, bytes: &[u8], options: &ReadOptions) -> Result<Structure> {
-    let format = StructureFormat::from_file_name(name).ok_or_else(|| {
-        StructureError::UnknownFormat {
-            name: name.to_owned(),
-            expected: StructureFormat::EXPECTED_LIST,
-        }
-    })?;
+    let format = StructureFormat::from_file_name(name)
+        .ok_or_else(|| StructureError::UnknownFormat { name: name.to_owned() })?;
     let text = decode_text(name, bytes)?;
     read_str_with(name, &text, format, options)
 }
@@ -350,12 +340,8 @@ pub fn write_string(structure: &Structure, format: StructureFormat) -> Result<St
 pub fn write_file(structure: &Structure, path: impl AsRef<Path>) -> Result<()> {
     let path = path.as_ref();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let format = StructureFormat::from_file_name(name).ok_or_else(|| {
-        StructureError::UnknownFormat {
-            name: name.to_owned(),
-            expected: StructureFormat::EXPECTED_LIST,
-        }
-    })?;
+    let format = StructureFormat::from_file_name(name)
+        .ok_or_else(|| StructureError::UnknownFormat { name: name.to_owned() })?;
     let text = write_string(structure, format)?;
     std::fs::write(path, text)
         .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })

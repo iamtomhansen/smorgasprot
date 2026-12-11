@@ -7,10 +7,10 @@
 //! assembly metadata ([`AssemblyDef`], [`AssemblyGen`], [`StructOper`]).
 //!
 //! ## Considerations
-//! - **Exact rational symmetry operators**: Storing rotations as integer `i8` $3 \times 3$
-//!   matrices and translations in twelfths (`[i8; 3] / 12`) handles all crystallographic 2-, 3-,
-//!   4-, and 6-fold screw/glide translations (1/2, 1/3, 1/4, 1/6, 2/3, 3/4, 5/6) with zero
-//!   floating-point drift under operator composition.
+//! - **Exact rational symmetry operators**: Storing rotations as integer `i8` 3 × 3 matrices and
+//!   translations in twelfths (`[i8; 3] / 12`) handles all crystallographic 2-, 3-, 4-, and 6-fold
+//!   screw/glide translations (1/2, 1/3, 1/4, 1/6, 2/3, 3/4, 5/6) with zero floating-point drift
+//!   under operator composition.
 //! - **Special positions**: Atoms lying on crystallographic rotation axes (such as the Zn²⁺ ions
 //!   in `examples/1TRZ.cif` on the 3-fold axis of `H 3` with `occupancy = 0.33`) must be
 //!   collapsed by site symmetry during expansion rather than duplicated as clashing atoms, while
@@ -24,8 +24,10 @@
 //!   https://doi.org/10.21105/joss.04200
 //!
 //! ## TODO
+//! - Split into `crystal/` submodules as the crystallographic engine grows (space-group table,
+//!   exact symmetry algebra, special positions, assembly expansion, periodic neighbor search).
 //! - Populate the complete 230 space-group / ~530 Hermann–Mauguin & Hall setting table.
-//! - Implement `SymmetryCode::parse` (`n_ijk` / `nijk`) and `SymOp::compose` / `SymOp::apply`.
+//! - Implement `SymOp::compose`, `SymOp::apply`, and fractional/Cartesian conversion helpers.
 //! - Implement special-position detection (`detect_special_positions`) and multiplicity calculation.
 //! - Implement `expand_unit_cell`, `expand_assembly` (with `_pdbx_struct_assembly_gen` operator
 //!   expression parser and cross-symmetry `DepositedConnection` rewriting), and periodic
@@ -131,7 +133,35 @@ impl SymmetryCode {
     /// Returns true if this code is the ASU identity (`1_555`).
     #[inline]
     pub const fn is_identity(self) -> bool {
-        self.op_index == 1 && self.cell_shift[0] == 0 && self.cell_shift[1] == 0 && self.cell_shift[2] == 0
+        self.op_index == 1
+            && self.cell_shift[0] == 0
+            && self.cell_shift[1] == 0
+            && self.cell_shift[2] == 0
+    }
+
+    /// Parses a PDB/mmCIF symmetry partner string (`"1_555"`, `"3_655"`, `"12_456"`, or compact
+    /// PDB `"1555"`, `"2655"`). Returns `None` if malformed.
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let (op_str, shift_str) = if let Some((op, shift)) = s.split_once('_') {
+            (op, shift)
+        } else if s.len() >= 4 {
+            (&s[..s.len() - 3], &s[s.len() - 3..])
+        } else {
+            return None;
+        };
+
+        if shift_str.len() != 3 {
+            return None;
+        }
+        let op_index: u16 = op_str.parse().ok()?;
+        if op_index == 0 {
+            return None;
+        }
+        let bytes = shift_str.as_bytes();
+        let digit = |b: u8| b.is_ascii_digit().then(|| (b - b'0') as i8 - 5);
+        let cell_shift = [digit(bytes[0])?, digit(bytes[1])?, digit(bytes[2])?];
+        Some(Self { op_index, cell_shift })
     }
 }
 
@@ -227,4 +257,40 @@ pub fn expand_assembly(
         feature: "biological assembly expansion and cross-symmetry bond rewriting are planned for Phase 3"
             .to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_cell_orth_round_trip() {
+        // Hexagonal H 3 cell (1TRZ).
+        let uc = UnitCell::new(80.638, 80.638, 37.782, 90.0, 90.0, 120.0);
+        let f2c = uc.frac_to_cart_matrix();
+        let c2f = uc.cart_to_frac_matrix();
+        let frac = DVec3::new(0.25, 0.5, 0.125);
+        let round_trip = c2f * (f2c * frac);
+        assert!((round_trip - frac).length() < 1e-12);
+    }
+
+    #[test]
+    fn parses_mmcif_and_pdb_symmetry_codes() {
+        assert_eq!(SymmetryCode::parse("1_555"), Some(SymmetryCode::IDENTITY));
+        assert_eq!(SymmetryCode::parse("1555"), Some(SymmetryCode::IDENTITY));
+        assert_eq!(
+            SymmetryCode::parse("3_654"),
+            Some(SymmetryCode { op_index: 3, cell_shift: [1, 0, -1] })
+        );
+        assert_eq!(
+            SymmetryCode::parse("12_456"),
+            Some(SymmetryCode { op_index: 12, cell_shift: [-1, 0, 1] })
+        );
+        assert_eq!(
+            SymmetryCode::parse("2655"),
+            Some(SymmetryCode { op_index: 2, cell_shift: [1, 0, 0] })
+        );
+        assert_eq!(SymmetryCode::parse("0_555"), None);
+        assert_eq!(SymmetryCode::parse("bad"), None);
+    }
 }

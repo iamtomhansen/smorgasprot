@@ -8,10 +8,11 @@
 //! ([`AtomIdx`], [`ResidueIdx`], [`ChainIdx`], [`FrameIdx`], [`EntityIdx`]).
 //!
 //! ## Considerations
-//! - **Topology vs. coordinates**: Keeping coordinates, B-factors, and occupancies on [`Frame`]
-//!   lets single-model crystal structures (`frames.len() == 1`), NMR ensembles, and MD
-//!   trajectories share one representation without duplicating atom metadata, while giving
-//!   visualization and ML consumers direct `&[Vec3]` slices.
+//! - **Topology vs. coordinates**: Keeping `f64` coordinates ([`DVec3`]), isotropic B-factors /
+//!   pLDDT ([`BfactorKind`]), and occupancies on [`Frame`] lets single-model crystal structures
+//!   (`frames.len() == 1`), NMR ensembles, and MD trajectories share one representation without
+//!   duplicating atom metadata, while giving visualization and ML consumers direct `&[DVec3]`
+//!   slices.
 //! - **Lossless identifiers**: Both PDB `auth_*` and mmCIF `label_*` chain/residue identifiers
 //!   are preserved, along with untruncated component IDs (5-character CCD IDs), untruncated atom
 //!   names, alternate locations (`alt_loc`), insertion codes, formal charges, and `is_hetatm`.
@@ -19,9 +20,16 @@
 //!   dropped here; filtering and chemical interpretation belong to downstream crates.
 //!
 //! ## TODO
-//! - Decide on `String` vs. inline compact strings (`[u8; 8]` / `SmallString`) for `Atom::name`
-//!   and `Residue::comp_id` once benchmarked on large mmCIF entries.
-//! - Decide on `f32` vs. `f64` coordinate precision (especially for large assemblies/crystals).
+//! - Replace heap `String` fields in hot structs (`Atom::name`, `Residue::comp_id`) with interned
+//!   dictionary IDs or inline fixed-width ASCII labels so `Atom` is `Copy` with zero per-atom heap
+//!   allocations (cold/rare strings like `ChainName` can stay `String` or share the dictionary).
+//! - Add buffered streaming support for multi-frame trajectory data (`TrajectoryReader` reusing a
+//!   single caller-owned [`Frame`] buffer) so large MD trajectories never require loading all
+//!   frames into RAM at once.
+//! - Split pure internal topology (`Structure`, `Frame`, `Chain`, `Residue`, `Atom`, `Bond`) from
+//!   cross-format deposited metadata (`DepositedConnection`, `DepositedSecStruct`, `EntityRecord`).
+//! - Add a deterministic, lossless primary-conformer view (highest occupancy, alphabetical
+//!   `alt_loc` tie-break, retaining `alt_loc == None`).
 //! - Add optional sparse side-table for anisotropic displacement parameters (`ANISOU` /
 //!   `_atom_site_anisotrop`).
 //! - Evaluate sparse per-frame bond overrides for reactive MD trajectories.

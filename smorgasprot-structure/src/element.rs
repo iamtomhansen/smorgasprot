@@ -35,7 +35,7 @@ macro_rules! define_elements {
     ( $( $z:literal => $variant:ident ($sym:literal, $name:literal) ),+ $(,)? ) => {
         /// Chemical element from the IUPAC periodic table (`#[repr(u8)]`, 1 byte per atom).
         ///
-        /// The discriminant equals the atomic number $Z$ (`1..=118`), with [`Element::Unknown`]
+        /// The discriminant equals the atomic number Z (`1..=118`), with [`Element::Unknown`]
         /// represented as `0`.
         #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
         #[repr(u8)]
@@ -54,7 +54,7 @@ macro_rules! define_elements {
             /// All 118 IUPAC elements ordered by atomic number (`index = Z - 1`).
             pub const ALL: [Self; 118] = [ $( Self::$variant ),+ ];
 
-            /// Returns the atomic number $Z$ (`1..=118`), or `0` for [`Element::Unknown`].
+            /// Returns the atomic number Z (`1..=118`), or `0` for [`Element::Unknown`].
             #[inline]
             pub const fn atomic_number(self) -> u8 {
                 self as u8
@@ -66,7 +66,24 @@ macro_rules! define_elements {
                 !matches!(self, Self::Unknown)
             }
 
-            /// Looks up an element by its atomic number $Z \in [1, 118]$.
+            /// Returns true if this element is a metallic element on the IUPAC periodic table
+            /// (alkali, alkaline earth, transition, lanthanide, actinide, and post-transition
+            /// metals; metalloids B, Si, Ge, As, Sb, Te are excluded, and Po follows
+            /// `POLONIUM_IS_METAL`).
+            #[inline]
+            pub const fn is_metal(self) -> bool {
+                matches!(
+                    self.atomic_number(),
+                    3 | 4
+                        | 11..=13
+                        | 19..=31
+                        | 37..=50
+                        | 55..=83
+                        | 87..=116
+                ) || (POLONIUM_IS_METAL && self.atomic_number() == 84)
+            }
+
+            /// Looks up an element by its atomic number Z ∈ [1, 118].
             #[inline]
             pub const fn from_atomic_number(z: u8) -> Option<Self> {
                 match z {
@@ -96,8 +113,8 @@ macro_rules! define_elements {
 
             /// Parses an element symbol (trimmed, ASCII case-insensitive).
             ///
-            /// Maps hydrogen isotopes `"D"` and `"T"` to [`Element::H`], and `"X"` / `"?"` to
-            /// [`Element::Unknown`]. Returns `None` for unrecognized strings.
+            /// Resolves non-IUPAC aliases (`"D"`/`"T"` → `H`, `"X"`/`"?"` → `Unknown`). Returns
+            /// `None` for unrecognized strings.
             pub fn from_symbol(symbol: &str) -> Option<Self> {
                 let s = symbol.trim();
                 if s.is_empty() || s.len() > 3 || !s.is_ascii() {
@@ -108,18 +125,31 @@ macro_rules! define_elements {
                     *dst = src.to_ascii_uppercase();
                 }
                 let upper = std::str::from_utf8(&buf[..s.len()]).ok()?;
-                match upper {
-                    "D" | "T" => Some(Self::H),
-                    "X" | "?" => Some(Self::Unknown),
-                    _ => Self::ALL
-                        .iter()
-                        .copied()
-                        .find(|e| e.symbol().eq_ignore_ascii_case(upper)),
+                if let Some(&(_, aliased)) =
+                    SYMBOL_ALIASES.iter().find(|&&(alias, _)| alias == upper)
+                {
+                    return Some(aliased);
                 }
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|e| e.symbol().eq_ignore_ascii_case(upper))
             }
         }
     };
 }
+
+/// Whether polonium (Z = 84) is classified as a metal in [`Element::is_metal`] (post-transition
+/// metal per IUPAC vs. metalloid boundary in some older periodic tables).
+const POLONIUM_IS_METAL: bool = true;
+
+/// Non-IUPAC element symbol aliases recognized by [`Element::from_symbol`] (uppercase keys).
+const SYMBOL_ALIASES: [(&str, Element); 4] = [
+    ("D", Element::H),
+    ("T", Element::H),
+    ("X", Element::Unknown),
+    ("?", Element::Unknown),
+];
 
 define_elements! {
     1   => H  ("H",  "Hydrogen"),
@@ -249,11 +279,25 @@ impl fmt::Display for Element {
     }
 }
 
+/// Error returned when parsing a string into an [`Element`] via [`FromStr`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseElementError {
+    pub input: String,
+}
+
+impl fmt::Display for ParseElementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unrecognized element symbol: {:?}", self.input)
+    }
+}
+
+impl std::error::Error for ParseElementError {}
+
 impl FromStr for Element {
-    type Err = String;
+    type Err = ParseElementError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::from_symbol(s).ok_or_else(|| format!("unrecognized element symbol: {s:?}"))
+        Self::from_symbol(s).ok_or_else(|| ParseElementError { input: s.to_owned() })
     }
 }
 

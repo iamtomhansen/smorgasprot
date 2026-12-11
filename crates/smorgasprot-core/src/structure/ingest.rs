@@ -112,68 +112,82 @@ fn build_structure(
     let mut atoms = Vec::new();
     let mut raw_to_core = HashMap::with_capacity(raw.atoms.len());
 
+    // Group raw chains by `auth_asym_id` in order of first appearance so non-polymer ligands/ions
+    // (which mmCIF assigns distinct `label_asym_id`s) stay under their author chain in core.
+    let mut auth_groups: Vec<(&str, Vec<ChainIdx>)> = Vec::new();
     for chain in &raw.chains {
+        let auth = chain.auth_asym_id.as_str();
+        if let Some((_, group)) = auth_groups.iter_mut().find(|(id, _)| *id == auth) {
+            group.push(chain.idx);
+        } else {
+            auth_groups.push((auth, vec![chain.idx]));
+        }
+    }
+
+    for (auth_id, raw_chain_idxs) in auth_groups {
         let chain_idx = ChainIdx(chains.len() as u32);
         let chain_res_start = residues.len() as u32;
 
-        for res in raw.chain_residues(chain.idx) {
-            let res_atoms = raw.residue_atoms(res.idx);
-            let has_metal = res_atoms.iter().any(|a| a.element.is_metal_ion());
-            let kind = ResidueKind::classify(&res.comp_id, has_metal);
-            if kind.is_solvent_or_buffer() {
-                continue;
-            }
-
-            let res_idx = ResidueIdx(residues.len() as u32);
-            let start_atom = atoms.len() as u32;
-
-            for atom in res_atoms {
-                if atom.element.is_hydrogen_atom() {
+        for raw_chain_idx in raw_chain_idxs {
+            for res in raw.chain_residues(raw_chain_idx) {
+                let res_atoms = raw.residue_atoms(res.idx);
+                let has_metal = res_atoms.iter().any(|a| a.element.is_metal_ion());
+                let kind = ResidueKind::classify(&res.comp_id, has_metal);
+                if kind.is_solvent_or_buffer() {
                     continue;
                 }
 
-                let raw_i = atom.idx.0 as usize;
-                let core_idx = AtomIdx(atoms.len() as u32);
-                raw_to_core.insert(atom.idx, core_idx);
+                let res_idx = ResidueIdx(residues.len() as u32);
+                let start_atom = atoms.len() as u32;
 
-                atoms.push(AtomRecord {
-                    idx: core_idx,
-                    residue_idx: res_idx,
+                for atom in res_atoms {
+                    if atom.element.is_hydrogen_atom() {
+                        continue;
+                    }
+
+                    let raw_i = atom.idx.0 as usize;
+                    let core_idx = AtomIdx(atoms.len() as u32);
+                    raw_to_core.insert(atom.idx, core_idx);
+
+                    atoms.push(AtomRecord {
+                        idx: core_idx,
+                        residue_idx: res_idx,
+                        chain_idx,
+                        atom_serial: atom.serial,
+                        atom_name: padded_name(&atom.name),
+                        element: atom.element,
+                        vdw_radius_a: atom.element.vdw_radius_a(),
+                        pos_3d: frame.coords[raw_i].as_vec3(),
+                        b_factor: frame.b_factors[raw_i],
+                        occupancy: frame.occupancies[raw_i],
+                    });
+                }
+
+                let end_atom = atoms.len() as u32;
+                if end_atom == start_atom {
+                    continue;
+                }
+
+                residues.push(ResidueRecord {
+                    idx: res_idx,
                     chain_idx,
-                    atom_serial: atom.serial,
-                    atom_name: padded_name(&atom.name),
-                    element: atom.element,
-                    vdw_radius_a: atom.element.vdw_radius_a(),
-                    pos_3d: frame.coords[raw_i].as_vec3(),
-                    b_factor: frame.b_factors[raw_i],
-                    occupancy: frame.occupancies[raw_i],
+                    kind,
+                    seq_num: res.auth_seq_id,
+                    ins_code: res.ins_code.unwrap_or(' '),
+                    res_name: padded_name(&res.comp_id),
+                    sec_struct: SecStruct::Loop,
+                    bb_torsions: BackboneTorsions::default(),
+                    sc_torsions: SidechainTorsions::default(),
+                    atom_range: (start_atom, end_atom),
                 });
             }
-
-            let end_atom = atoms.len() as u32;
-            if end_atom == start_atom {
-                continue;
-            }
-
-            residues.push(ResidueRecord {
-                idx: res_idx,
-                chain_idx,
-                kind,
-                seq_num: res.auth_seq_id,
-                ins_code: res.ins_code.unwrap_or(' '),
-                res_name: padded_name(&res.comp_id),
-                sec_struct: SecStruct::Loop,
-                bb_torsions: BackboneTorsions::default(),
-                sc_torsions: SidechainTorsions::default(),
-                atom_range: (start_atom, end_atom),
-            });
         }
 
         let chain_res_end = residues.len() as u32;
         if chain_res_end > chain_res_start {
             chains.push(ChainRecord {
                 idx: chain_idx,
-                chain_id: chain.auth_asym_id.clone(),
+                chain_id: smorgasprot_structure::ChainName::new(auth_id),
                 residue_range: (chain_res_start, chain_res_end),
             });
         }

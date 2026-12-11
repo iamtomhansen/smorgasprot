@@ -93,8 +93,6 @@ schemas for interoperability (e.g., Biotite, ModelCIF) are tracked in [`specs/`]
 - **`serde` (default):** `Serialize` / `Deserialize` implementations for all structural types.
 - **`chematic` (planned future feature):** Optional bridge to `chematic` for parsing/writing
   SMILES, MOL/SDF, and MOL2 directly into `Structure`.
-- **`pdbtbx-backend` (temporary, default during migration):** Isolates the legacy `pdbtbx` reader
-  behind `io::pdbtbx_bridge` while native mmCIF and PDB parsers are built, then removed.
 
 ---
 
@@ -219,20 +217,23 @@ smorgasprot-structure/
 └── src/
     ├── lib.rs              # Crate entry point and re-exports
     ├── element.rs          # Native 1-byte IUPAC Element enum (Z = 1..=118 + Unknown)
+    ├── error.rs            # Structured StructureError, DocSpan, Strictness, ParseDiagnostic
     ├── model.rs            # Canonical internal model (Structure, Frame, Chain, Residue, Atom, Bond)
     ├── crystal.rs          # UnitCell, SpaceGroup, SymOp, SymmetryCode, assemblies, symmetry engine
     ├── edit.rs             # Opinion-free geometric & topological structural mutations
-    ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdPack (migrated post-mmCIF)
-    └── io.rs               # Format detection, ReadOptions/ReadLevel, gzip decode, R/W dispatch
+    ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdPack (migrated in Step 4)
+    └── io.rs               # Format detection, ReadOptions/ReadSections, gzip decode, R/W dispatch
         └── io/
             ├── mmcif.rs            # Public facade for PDBx/mmCIF I/O
-            │   └── mmcif/          # (Next milestone)
-            │       ├── lexer.rs    # Zero-copy STAR/CIF tokenizer with line/col diagnostics
+            │   └── mmcif/cur_coords
+            │       ├── lexer.rs    # Zero-copy STAR/CIF 1.1 tokenizer with DocSpan diagnostics
             │       ├── document.rs # Lossless CifDocument / CifBlock / CifCategory (database-like access)
-            │       ├── reader.rs   # CifBlock → Structure mapping (ReadOptions-aware)
-            │       └── writer.rs   # Structure → PDBx/mmCIF text serialization
-            ├── pdb.rs              # Public facade for legacy PDB I/O (splits into reader/writer)
-            └── pdbtbx_bridge.rs    # (temporary, feature = "pdbtbx-backend")
+            │       ├── reader.rs   # Native CifBlock → Structure reader (ReadOptions-aware)
+            │       └── writer.rs   # (Step 4) Structure → PDBx/mmCIF text serialization
+            └── pdb.rs              # Public facade for legacy PDB I/O
+                └── pdb/
+                    ├── reader.rs   # Native PDB v3.30 fixed-column reader (Hybrid-36, REMARK 350, LINK/CONECT)
+                    └── writer.rs   # (Step 4) Structure → PDB text serialization
 ```
 
 ---
@@ -245,10 +246,9 @@ smorgasprot-structure/
    `Residue`, `Atom`, `Bond`) from cross-format deposited metadata (`DepositedConnection`,
    `DepositedSecStruct`, `EntityRecord`) while keeping format-specific schemas inside `io/mmcif/`
    and `io/pdb/`.
-3. **CCD migration timing:** `CcdLibrary`, `CcdBlocks`, and `CcdPack` currently remain in
-   `smorgasprot-core::chemistry::ccd` until `io/mmcif/document.rs` replaces
-   `chematic::mol::parse_ccd_component` with native `ChemComp` parsing.
-4. **Structured error types:** Replace temporary `String` errors with a structured `Error` enum
-   carrying format, line/column, category/record context, and strict vs. lenient parse diagnostics.
-5. **Anisotropic displacement side-table layout:** `Option<Vec<[f32; 6]>>` (dense when present) vs.
+3. **CCD migration timing (Step 4):** `CcdLibrary`, `CcdBlocks`, and `CcdPack` currently remain in
+   `smorgasprot-core::chemistry::ccd` until `ccd::parse_chem_comp` is wired onto
+   `io::mmcif::document` to replace `chematic::mol::parse_ccd_component` with zero `chematic`
+   dependency.
+4. **Anisotropic displacement side-table layout:** `Option<Vec<[f32; 6]>>` (dense when present) vs.
    sorted `Vec<(AtomIdx, [f32; 6])>` (sparse when only a subset of atoms has `ANISOU`).

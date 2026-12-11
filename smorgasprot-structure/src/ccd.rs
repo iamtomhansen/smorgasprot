@@ -10,9 +10,9 @@
 //!   reproducible sessions work identically to native builds.
 //! - **Migration status**: `CcdLibrary`, `CcdBlocks`, and `CcdPack` currently remain in
 //!   `smorgasprot-core::chemistry::ccd` while block parsing still delegates to
-//!   `chematic::mol::parse_ccd_component`. Once [`crate::io::mmcif`] has a native STAR/mmCIF table
-//!   reader, [`ChemComp`] parsing will use it directly and `CcdLibrary` + `CcdPack` will migrate
-//!   here with zero `chematic` dependency.
+//!   `chematic::mol::parse_ccd_component`. Now that [`crate::io::mmcif::document`] is in place,
+//!   Step 4 will wire [`parse_chem_comp`] onto it and migrate `CcdLibrary`, `CcdBlocks`, and
+//!   `CcdPack` here with zero `chematic` dependency.
 //!
 //! ## References
 //! - Westbrook, J. D. et al. (2015). The chemical component dictionary: complete descriptions of
@@ -20,7 +20,7 @@
 //!   Bank. https://doi.org/10.1093/bioinformatics/btu789
 //!
 //! ## TODO
-//! - Implement `parse_chem_comp` directly on top of the native STAR/mmCIF parser.
+//! - Implement [`parse_chem_comp`] on top of [`crate::io::mmcif::document::CifDocument`].
 //! - Migrate `CcdLibrary`, `CcdBlocks`, and native-only `CcdPack` from
 //!   `smorgasprot-core::chemistry::ccd`.
 

@@ -2,7 +2,7 @@
 //!
 //! ## Summary
 //! Tokenizes raw UTF-8 mmCIF text into [`Token`]s borrowing directly from the input `&str` with
-//! exact 1-based [`Span`] tracking. Handles every CIF 1.1 lexical construct:
+//! exact 1-based [`DocSpan`] tracking. Handles every CIF 1.1 lexical construct:
 //! - Reserved keywords (case-insensitive): `data_<name>`, `loop_`, `save_<name>`, `save_`,
 //!   `stop_`, `global_`.
 //! - Data names (tags): `_category.item` (or legacy `_tag`).
@@ -57,7 +57,7 @@ pub enum TokenKind<'a> {
     TextField(&'a str),
 }
 
-/// One lexed STAR / CIF token paired with its starting source [`Span`].
+/// One lexed STAR / CIF token paired with its starting source [`DocSpan`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Token<'a> {
     pub kind: TokenKind<'a>,

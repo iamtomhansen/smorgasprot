@@ -1,7 +1,7 @@
 //! Structured error types, source spans, and parse diagnostics.
 //!
 //! ## Summary
-//! Defines [`StructureError`] (aliased via [`Result`]), 1-based source positions ([`Span`]), and
+//! Defines [`StructureError`] (aliased via [`Result`]), 1-based source positions ([`DocSpan`]), and
 //! parser strictness / diagnostic types ([`Strictness`], [`Severity`], [`ParseDiagnostic`]) used
 //! across all `smorgasprot-structure` I/O, crystallography, and editing modules.
 //!
@@ -92,7 +92,7 @@ pub enum StructureError {
     /// Input bytes were not valid UTF-8 text.
     Utf8 { name: String, source: std::string::FromUtf8Error },
     /// File name extension did not match any supported [`crate::io::StructureFormat`].
-    UnknownFormat { name: String, expected: &'static str },
+    UnknownFormat { name: String },
     /// Lexical or grammatical error in a structure file (e.g. unterminated string, ragged loop).
     Syntax { name: String, span: DocSpan, message: String },
     /// A required category or column was absent from the input.
@@ -109,8 +109,6 @@ pub enum StructureError {
     EmptyStructure { name: String },
     /// Requested operation or format is not yet implemented or disabled by Cargo features.
     Unsupported { feature: String },
-    /// Error propagated from an external/temporary backend (e.g. `pdbtbx-backend`).
-    Backend { name: String, message: String },
 }
 
 impl fmt::Display for StructureError {
@@ -124,11 +122,15 @@ impl fmt::Display for StructureError {
                 write!(f, "Failed to decompress {name}: {source}")
             }
             Self::Utf8 { name, source } => write!(f, "{name} is not valid UTF-8 text: {source}"),
-            Self::UnknownFormat { name, expected } => {
-                write!(
-                    f,
-                    "{name}: unrecognized structure file extension (expected {expected}, optionally .gz)"
-                )
+            Self::UnknownFormat { name } => {
+                write!(f, "{name}: unrecognized structure file extension (expected ")?;
+                for (i, (ext, _)) in crate::io::StructureFormat::EXTENSIONS.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, ".{ext}")?;
+                }
+                write!(f, ", optionally .gz)")
             }
             Self::Syntax { name, span, message } => {
                 write!(f, "{name} ({span}): syntax error: {message}")
@@ -146,7 +148,6 @@ impl fmt::Display for StructureError {
             },
             Self::EmptyStructure { name } => write!(f, "No models or atoms found in {name}"),
             Self::Unsupported { feature } => write!(f, "Unsupported operation: {feature}"),
-            Self::Backend { name, message } => write!(f, "Failed to parse {name}: {message}"),
         }
     }
 }

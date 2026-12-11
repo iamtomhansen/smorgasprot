@@ -1,36 +1,32 @@
-//! PDBx/mmCIF (`.cif` / `.mmcif`) lexer, zero-copy document layer, reader, and writer.
+//! PDBx/mmCIF (`.cif` / `.mmcif`) lexer, zero-copy document layer, native reader, and writer.
 //!
 //! ## Summary
 //! Facade for all PDBx/mmCIF I/O:
-//! - [`lexer`] — zero-copy STAR / CIF 1.1 tokenizer with [`crate::error::Span`] tracking.
+//! - [`lexer`] — zero-copy STAR / CIF 1.1 tokenizer with [`crate::error::DocSpan`] tracking.
 //! - [`document`] — lossless [`CifDocument`] / [`CifBlock`] / [`CifCategory`] tables with
 //!   zero-allocation filtered scanning for high-throughput metadata queries.
-//! - [`read_mmcif`] / [`read_mmcif_with`] — parses mmCIF text into a [`Structure`].
-//! - [`parse_deposited_sec_struct`] — extracts `_struct_conf` and `_struct_sheet_range` spans via
-//!   [`CifDocument`].
+//! - [`reader`] — native [`CifBlock`] → [`Structure`] builder honoring [`ReadOptions`].
+//! - [`read_mmcif`] / [`read_mmcif_with`] — parses mmCIF text into a [`Structure`] with zero
+//!   external parser dependencies.
 //!
 //! ## Considerations
-//! Coordinate/topology assembly currently delegates to `io::pdbtbx_bridge` (when `atoms` are
-//! requested and `pdbtbx-backend` is enabled) while `io::mmcif::reader` (Step 2) is built on top
-//! of [`document`]. Metadata-only reads already run purely through [`CifDocument::parse_filtered`]
-//! with zero `pdbtbx` involvement.
+//! PDBx/mmCIF parsing is 100% native with zero external structure-parsing dependencies.
 //!
 //! ## References
 //! - Official PDBx/mmCIF dictionary: https://mmcif.wwpdb.org/pdbx-mmcif-home-page.html
 //!
 //! ## TODO
-//! - Add `io::mmcif::reader` (Step 2) to populate `Structure` natively from `CifDocument`
-//!   (`_atom_site`, `_struct_conn`, `_entity*`, `_cell`, `_symmetry`, `_pdbx_struct_assembly*`,
-//!   `_ma_qa_metric_local`, inline `_chem_comp_*`) and remove `pdbtbx_bridge`.
 //! - Add `io::mmcif::writer` (Step 4) for round-trip mmCIF export.
 
 pub mod document;
 pub mod lexer;
+pub mod reader;
 
 pub use document::{CifBlock, CifCategory, CifDocument, CifRow, CifValue};
+pub use reader::build_structure_from_block;
 
 use crate::error::{Result, Strictness, StructureError};
-use crate::io::{ReadOptions, StructureFormat, structure_name};
+use crate::io::ReadOptions;
 use crate::model::{ChainName, DepositedSecStruct, DepositedSecStructKind, HelixClass, Structure};
 
 /// Parses PDBx/mmCIF text into a [`Structure`] with default [`ReadOptions`].
@@ -40,36 +36,7 @@ pub fn read_mmcif(name: &str, text: &str) -> Result<Structure> {
 
 /// Parses PDBx/mmCIF text into a [`Structure`] with custom [`ReadOptions`].
 pub fn read_mmcif_with(name: &str, text: &str, options: &ReadOptions) -> Result<Structure> {
-    // 1. Metadata-only fast path: skip pdbtbx completely when coordinates are not requested.
-    if !options.sections.atoms {
-        let mut structure = Structure { name: structure_name(name), ..Structure::default() };
-        if options.sections.secondary_structure {
-            structure.deposited_sec_struct =
-                parse_deposited_sec_struct(name, text, options.strictness)?;
-        }
-        return Ok(structure);
-    }
-
-    // 2. Temporary coordinate backend while native `io::mmcif::reader` is built in Step 2.
-    #[cfg(feature = "pdbtbx-backend")]
-    {
-        let mut structure =
-            crate::io::pdbtbx_bridge::parse_via_pdbtbx(name, text, StructureFormat::Mmcif, options)?;
-        if options.sections.secondary_structure {
-            structure.deposited_sec_struct =
-                parse_deposited_sec_struct(name, text, options.strictness)?;
-        }
-        Ok(structure)
-    }
-
-    #[cfg(not(feature = "pdbtbx-backend"))]
-    {
-        let _ = (name, text, StructureFormat::Mmcif, options);
-        Err(StructureError::Unsupported {
-            feature: "native mmCIF coordinate reader not yet implemented (enable `pdbtbx-backend`)"
-                .to_owned(),
-        })
-    }
+    reader::read(name, text, options)
 }
 
 /// Placeholder: serializes `structure` as PDBx/mmCIF text.
