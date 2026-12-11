@@ -224,7 +224,9 @@ smorgasprot-structure/
     │       ├── symop.rs        # Exact rational SymOp algebra, triplet parser/formatter, SymmetryCode
     │       ├── space_group.rs  # Generative Hall parser + all 230 IT space groups (H-M & Hall)
     │       └── expand.rs       # Special positions, assembly/unit-cell expansion, symmetry_partners
-    ├── edit.rs             # Opinion-free geometric & topological structural mutations
+    ├── edit.rs             # Opinion-free transforms, filtering/extraction, and scene-composition merge
+    │   └── edit/
+    │       └── align.rs        # Kabsch superimposition, frame/plane alignment, angles & dihedrals
     ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdBlocks, intra-CCD bond resolution
     │   └── ccd/
     │       └── pack.rs     # Native-only indexed multi-member gzip CcdPack
