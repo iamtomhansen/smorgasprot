@@ -988,7 +988,7 @@ mod tests {
     #[test]
     #[ignore]
     fn full_dictionary_pack() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccd");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ccd");
         let (Ok(variants), Ok(main)) = (
             File::open(root.join("aa-variants-v1.cif.gz")),
             File::open(root.join("components.cif.gz")),

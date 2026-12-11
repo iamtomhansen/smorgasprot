@@ -417,6 +417,15 @@ pub struct WriteOutput {
     pub report: WriteReport,
 }
 
+/// Serialized structure bytes (plain UTF-8 or gzip-compressed) paired with its [`WriteReport`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteBytesOutput {
+    /// Serialized output bytes (gzip-compressed when the target name ended with `.gz`).
+    pub bytes: Vec<u8>,
+    /// Non-fatal warnings emitted during serialization.
+    pub report: WriteReport,
+}
+
 /// Pre-flight check returning any [`WriteWarning`]s that would be emitted when writing `structure`
 /// in `format` (always empty for lossless [`StructureFormat::Mmcif`]).
 pub fn write_warnings(structure: &Structure, format: StructureFormat) -> Vec<WriteWarning> {
@@ -448,6 +457,39 @@ pub fn write_string_with(
     }
 }
 
+/// Serializes `structure` to in-memory bytes with default ([`Strictness::Lenient`]) options,
+/// inferring format from `name` and transparently gzip-compressing when `name` ends with `.gz`.
+///
+/// Works identically on native and `wasm32` targets (e.g. for browser download blobs).
+pub fn write_bytes(structure: &Structure, name: &str) -> Result<WriteBytesOutput> {
+    write_bytes_with(structure, name, &WriteOptions::default())
+}
+
+/// Serializes `structure` to in-memory bytes with custom [`WriteOptions`], inferring format from
+/// `name` and transparently gzip-compressing when `name` ends with `.gz`.
+///
+/// Works identically on native and `wasm32` targets (e.g. for browser download blobs).
+pub fn write_bytes_with(
+    structure: &Structure,
+    name: &str,
+    options: &WriteOptions,
+) -> Result<WriteBytesOutput> {
+    use std::io::Write as _;
+
+    let format = StructureFormat::from_file_name(name)
+        .ok_or_else(|| StructureError::UnknownFormat { name: name.to_owned() })?;
+    let WriteOutput { text, report } = write_string_with(structure, format, options)?;
+    let bytes = if strip_gz(name).len() != name.len() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text.as_bytes())
+            .and_then(|()| gz.finish())
+            .map_err(|source| StructureError::Io { path: None, source })?
+    } else {
+        text.into_bytes()
+    };
+    Ok(WriteBytesOutput { bytes, report })
+}
+
 /// Writes `structure` to `path` with default ([`Strictness::Lenient`]) options, inferring format
 /// from the file extension, transparently gzip-compressing when the path ends with `.gz`, and
 /// returning a [`WriteReport`] of any lossy-conversion warnings.
@@ -465,23 +507,11 @@ pub fn write_file_with(
     path: impl AsRef<Path>,
     options: &WriteOptions,
 ) -> Result<WriteReport> {
-    use std::io::Write as _;
-
     let path = path.as_ref();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let format = StructureFormat::from_file_name(name)
-        .ok_or_else(|| StructureError::UnknownFormat { name: name.to_owned() })?;
-    let WriteOutput { text, report } = write_string_with(structure, format, options)?;
-    if strip_gz(name).len() != name.len() {
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(text.as_bytes())
-            .and_then(|()| gz.finish())
-            .and_then(|bytes| std::fs::write(path, bytes))
-            .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
-    } else {
-        std::fs::write(path, text)
-            .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
-    }
+    let WriteBytesOutput { bytes, report } = write_bytes_with(structure, name, options)?;
+    std::fs::write(path, bytes)
+        .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
     Ok(report)
 }
 

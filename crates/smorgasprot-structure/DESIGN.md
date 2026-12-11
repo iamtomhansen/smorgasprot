@@ -211,7 +211,7 @@ Planned capabilities in `crystal`:
 ## 6. Module Architecture (Current & Planned File I/O Split)
 
 ```text
-smorgasprot-structure/
+crates/smorgasprot-structure/
 ├── specs/                  # Official filetype references, version compliance, future schemas
 ├── examples/               # Canonical test fixtures (e.g. 1TRZ.cif, 1TRZ.pdb)
 └── src/

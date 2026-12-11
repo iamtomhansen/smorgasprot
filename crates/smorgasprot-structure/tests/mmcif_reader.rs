@@ -127,7 +127,7 @@ fn read_options_customize_sections_on_1trz_cif() {
 
 #[test]
 fn loads_all_workspace_gzipped_mmcif_examples() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for file in [
         "13AJ.cif.gz",
         "3HS4.cif.gz",

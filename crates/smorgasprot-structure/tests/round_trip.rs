@@ -11,9 +11,9 @@ use std::path::Path;
 use smorgasprot_structure::io::mmcif::CifDocument;
 use smorgasprot_structure::{
     BfactorKind, ChainName, ConnectionKind, DepositedSecStruct, DepositedSecStructKind, Element,
-    Structure, StructureError, StructureFormat, WriteOptions, WriteWarning, read_file, read_str,
-    symmetry_partners, write_file, write_file_with, write_string, write_string_with,
-    write_warnings,
+    Structure, StructureError, StructureFormat, WriteOptions, WriteWarning, read_bytes, read_file,
+    read_str, symmetry_partners, write_bytes, write_bytes_with, write_file, write_file_with,
+    write_string, write_string_with, write_warnings,
 };
 
 fn crate_example(rel: &str) -> std::path::PathBuf {
@@ -372,4 +372,37 @@ fn pdb_write_warnings_and_strict_mode() {
     assert!(cif_path.exists());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn in_memory_write_bytes_and_pdb_polymer_links() {
+    let trz_cif = read_file(crate_example("1TRZ.cif")).unwrap();
+
+    // 1. Plain and gzipped in-memory mmCIF bytes.
+    let plain_cif = write_bytes(&trz_cif, "1TRZ.cif").unwrap();
+    assert!(plain_cif.report.is_clean());
+    assert!(plain_cif.bytes.starts_with(b"data_"));
+    let rt_plain = read_bytes("1TRZ.cif", &plain_cif.bytes).unwrap();
+    assert_atoms_match(&trz_cif, &rt_plain, "write_bytes plain cif");
+
+    let gz_cif = write_bytes(&trz_cif, "1TRZ.cif.gz").unwrap();
+    assert!(gz_cif.report.is_clean());
+    assert_eq!(&gz_cif.bytes[..2], &[0x1f, 0x8b], "expected RFC 1952 gzip header");
+    assert!(gz_cif.bytes.len() < plain_cif.bytes.len(), "gzip output should be smaller");
+    let rt_gz = read_bytes("1TRZ.cif.gz", &gz_cif.bytes).unwrap();
+    assert_atoms_match(&trz_cif, &rt_gz, "write_bytes gz cif");
+
+    // 2. Gzipped in-memory PDB bytes preserve warnings and honor WriteOptions::strict().
+    let gz_pdb = write_bytes(&trz_cif, "1TRZ.pdb.gz").unwrap();
+    assert!(gz_pdb.report.has_warnings());
+    assert_eq!(&gz_pdb.bytes[..2], &[0x1f, 0x8b]);
+    let mut rt_pdb = read_bytes("1TRZ.pdb.gz", &gz_pdb.bytes).unwrap();
+    assert_atoms_match(&trz_cif, &rt_pdb, "write_bytes gz pdb");
+
+    let strict_err = write_bytes_with(&trz_cif, "1TRZ.pdb.gz", &WriteOptions::strict()).unwrap_err();
+    assert!(matches!(strict_err, StructureError::LossyWrite { format: StructureFormat::Pdb, .. }));
+
+    // 3. Standalone polymer backbone linking works on PDB files even without CCD loaded.
+    let added = rt_pdb.resolve_polymer_bonds();
+    assert_eq!(added, 98, "expected 98 polypeptide C-N bonds on 1TRZ.pdb");
 }

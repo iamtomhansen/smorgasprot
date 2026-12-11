@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/smorgasprot-core",
     "crates/smorgasprot-app",
-    "smorgasprot-structure",
+    "crates/smorgasprot-structure",
 ]
 default-members = [
     "crates/smorgasprot-app",
@@ -21,7 +21,7 @@ glam = { version = "0.29", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 smorgasprot-core = { path = "crates/smorgasprot-core" }
-smorgasprot-structure = { path = "smorgasprot-structure" }
+smorgasprot-structure = { path = "crates/smorgasprot-structure" }
 rayon = "1.10"
 chematic = { version = "1.2.13", features = ["mol", "perception", "chem"] }
 

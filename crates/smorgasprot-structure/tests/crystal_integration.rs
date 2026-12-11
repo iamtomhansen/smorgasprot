@@ -14,7 +14,7 @@ fn crate_example(rel: &str) -> std::path::PathBuf {
 }
 
 fn workspace_file(rel: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel)
 }
 
 #[test]

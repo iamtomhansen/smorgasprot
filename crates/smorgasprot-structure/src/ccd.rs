@@ -54,7 +54,10 @@ use serde::{Deserialize, Serialize};
 use crate::element::Element;
 use crate::error::{Result, Strictness, StructureError};
 use crate::io::mmcif::document::{CifBlock, CifDocument};
-use crate::model::{AtomIdx, Bond, BondOrder, BondOrigin, ResidueIdx, Structure};
+use crate::model::{
+    AtomIdx, Bond, BondOrder, BondOrigin, PolymerLinkOptions, PolymerRole, ResidueIdx, Structure,
+    canonical_bond_key,
+};
 
 /// First two bytes of every gzip stream (RFC 1952).
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
@@ -603,11 +606,17 @@ impl Iterator for CcdBlocks<'_> {
 // --- Intra-CCD covalent bond resolution ---------------------------------------------------------
 
 /// Options controlling how [`Structure::resolve_ccd_bonds_with`] populates [`Structure::bonds`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 pub struct BondResolveOptions {
     /// Also consult [`Structure::inline_components`] (taking precedence over the shared
     /// [`CcdLibrary`] for file-specific custom ligands such as AF3/Boltz `LIG`). Default: `true`.
     pub include_inline_components: bool,
+    /// Also link consecutive polymer residues with standard backbone covalent bonds (polypeptide
+    /// `C–N` and DNA/RNA `O3'–P`) using [`BondOrigin::PolymerLink`]. Default: `true`.
+    pub include_polymer_links: bool,
+    /// Distance and chain-type settings for polymer backbone linking (used when
+    /// `include_polymer_links` is `true`).
+    pub polymer_links: PolymerLinkOptions,
     /// Also promote covalent intra-ASU [`crate::model::DepositedConnection`] records (`covale`,
     /// `disulf`, `modres`, `CONECT`, `LINK`, `SSBOND`) into [`Structure::bonds`] with
     /// [`BondOrigin::Explicit`], deduplicated against CCD template bonds. Default: `true`.
@@ -625,6 +634,8 @@ impl Default for BondResolveOptions {
     fn default() -> Self {
         Self {
             include_inline_components: true,
+            include_polymer_links: true,
+            polymer_links: PolymerLinkOptions::new(),
             include_explicit_connections: true,
             include_cross_symmetry_connections: true,
             replace_existing: true,
@@ -633,11 +644,13 @@ impl Default for BondResolveOptions {
 }
 
 impl BondResolveOptions {
-    /// Resolve only intra-residue CCD template bonds (ignoring inline blocks and
-    /// `deposited_connections`).
+    /// Resolve only intra-residue CCD template bonds (ignoring inline blocks, polymer backbone
+    /// links, and `deposited_connections`).
     pub const fn ccd_only() -> Self {
         Self {
             include_inline_components: false,
+            include_polymer_links: false,
+            polymer_links: PolymerLinkOptions::new(),
             include_explicit_connections: false,
             include_cross_symmetry_connections: false,
             replace_existing: true,
@@ -647,6 +660,18 @@ impl BondResolveOptions {
     /// Toggle whether [`Structure::inline_components`] are consulted.
     pub const fn with_inline_components(mut self, enabled: bool) -> Self {
         self.include_inline_components = enabled;
+        self
+    }
+
+    /// Toggle whether standard inter-residue polymer backbone links (`C–N`, `O3'–P`) are added.
+    pub const fn with_polymer_links(mut self, enabled: bool) -> Self {
+        self.include_polymer_links = enabled;
+        self
+    }
+
+    /// Customizes [`PolymerLinkOptions`] used when `include_polymer_links` is enabled.
+    pub const fn with_polymer_link_options(mut self, options: PolymerLinkOptions) -> Self {
+        self.polymer_links = options;
         self
     }
 
@@ -674,6 +699,8 @@ impl BondResolveOptions {
 pub struct BondResolutionReport {
     /// Number of intra-residue covalent bonds added from CCD or inline component templates.
     pub ccd_bonds_added: usize,
+    /// Number of inter-residue polymer backbone bonds (`C–N`, `O3'–P`) added.
+    pub polymer_bonds_added: usize,
     /// Number of intra-ASU covalent bonds added from [`Structure::deposited_connections`].
     pub explicit_bonds_added: usize,
     /// Number of cross-symmetry (periodic, `sym_b != 1_555`) covalent bonds added from
@@ -695,8 +722,9 @@ impl Structure {
     }
 
     /// Populates [`Self::bonds`] with altloc-aware intra-residue covalent bonds from `library`
-    /// (and [`Self::inline_components`]), merged with covalent [`Self::deposited_connections`]
-    /// (including periodic cross-symmetry bonds), using default [`BondResolveOptions`].
+    /// (and [`Self::inline_components`]), inter-residue polymer backbone bonds (`C–N`, `O3'–P`),
+    /// and covalent [`Self::deposited_connections`] (including periodic cross-symmetry bonds),
+    /// using default [`BondResolveOptions`].
     pub fn resolve_ccd_bonds(&mut self, library: &CcdLibrary) -> BondResolutionReport {
         self.resolve_ccd_bonds_with(library, &BondResolveOptions::default())
     }
@@ -720,7 +748,7 @@ impl Structure {
         let mut seen: HashMap<(AtomIdx, AtomIdx, SymmetryCode), usize> =
             HashMap::with_capacity(self.atoms.len() + self.bonds.len());
         for (idx, bond) in self.bonds.iter().enumerate() {
-            let key = bond_key(bond.a, bond.b, bond.sym_b);
+            let key = canonical_bond_key(bond.a, bond.b, bond.sym_b);
             seen.insert(key, idx);
         }
 
@@ -741,7 +769,10 @@ impl Structure {
                 HashMap::new()
             };
 
-        // 3. Resolve intra-residue bonds from CCD / inline component templates.
+        // 3. Resolve intra-residue bonds from CCD / inline component templates, capturing
+        //    `_chem_comp.type` hints for polymer backbone linking.
+        let mut residue_roles: Vec<Option<Option<PolymerRole>>> =
+            vec![None; self.residues.len()];
         let mut atom_name_map: HashMap<&str, Vec<AtomIdx>> = HashMap::new();
         for res in &self.residues {
             let comp_id = ComponentId::new(&res.comp_id);
@@ -768,6 +799,10 @@ impl Structure {
                     continue;
                 }
             };
+
+            if let Some(comp_type) = comp.comp_type.as_deref() {
+                residue_roles[res.idx.0 as usize] = Some(classify_ccd_comp_type(comp_type));
+            }
 
             let (start, end) = res.atom_range;
             let res_atoms = &self.atoms[start as usize..end as usize];
@@ -800,7 +835,7 @@ impl Structure {
                         if alt_a.is_some() && alt_b.is_some() && alt_a != alt_b {
                             continue;
                         }
-                        let key = bond_key(idx_a, idx_b, SymmetryCode::IDENTITY);
+                        let key = canonical_bond_key(idx_a, idx_b, SymmetryCode::IDENTITY);
                         if !seen.contains_key(&key) {
                             seen.insert(key, self.bonds.len());
                             self.bonds.push(Bond::new(
@@ -841,7 +876,7 @@ impl Structure {
                     continue;
                 };
 
-                let key = bond_key(a, b, sym_b);
+                let key = canonical_bond_key(a, b, sym_b);
                 if let Some(&bond_idx) = seen.get(&key) {
                     if let Some(explicit_order) = conn.order {
                         self.bonds[bond_idx].order = explicit_order;
@@ -864,19 +899,32 @@ impl Structure {
             }
         }
 
+        // 5. Resolve standard inter-residue polymer backbone links (`C–N` and `O3'–P`),
+        //    guided by CCD `_chem_comp.type` when available and deduplicated against explicit
+        //    connections.
+        if options.include_polymer_links {
+            report.polymer_bonds_added = self.resolve_polymer_bonds_with_classifier(
+                &options.polymer_links,
+                &mut seen,
+                |res_idx| residue_roles[res_idx.0 as usize],
+            );
+        }
+
         report
     }
 }
 
-/// Canonical bond deduplication key: sorts `(a, b)` for intra-ASU edges (`sym_b == 1_555`) and
-/// preserves direction `(a, b, sym_b)` for periodic cross-symmetry edges.
-#[inline]
-fn bond_key(
-    a: AtomIdx,
-    b: AtomIdx,
-    sym_b: crate::crystal::SymmetryCode,
-) -> (AtomIdx, AtomIdx, crate::crystal::SymmetryCode) {
-    if sym_b.is_identity() && a > b { (b, a, sym_b) } else { (a, b, sym_b) }
+/// Maps wwPDB `_chem_comp.type` to a polymer backbone role (`Some(Peptide | Nucleotide)`), or
+/// `None` for non-polymer / saccharide / water components.
+fn classify_ccd_comp_type(comp_type: &str) -> Option<PolymerRole> {
+    let upper = comp_type.to_ascii_uppercase();
+    if upper.contains("PEPTIDE") {
+        Some(PolymerRole::Peptide)
+    } else if upper.contains("DNA") || upper.contains("RNA") {
+        Some(PolymerRole::Nucleotide)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1061,7 +1109,7 @@ UNL X1 C1 aromatic
     #[test]
     #[ignore]
     fn full_dictionary_lookup() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccd");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ccd");
         let mut lib = CcdLibrary::new();
         if lib.add_file(root.join("aa-variants-v1.cif.gz")).is_err() {
             return;

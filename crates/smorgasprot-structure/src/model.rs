@@ -370,8 +370,10 @@ pub enum BondOrder {
 pub enum BondOrigin {
     /// Explicitly declared in the input file (`_struct_conn`, `CONECT`, `LINK`, `SSBOND`).
     Explicit,
-    /// Derived from a CCD component template or standard polymer linkage.
+    /// Intra-residue covalent bond derived from a CCD component template.
     CcdTemplate,
+    /// Inter-residue polymer backbone bond (polypeptide `C–N` or polynucleotide `O3'–P`).
+    PolymerLink,
     /// Inferred from geometry by a caller (never produced automatically by opinion-free I/O).
     Geometric,
 }
@@ -545,4 +547,364 @@ pub struct EntityRecord {
     pub description: Option<String>,
     /// Canonical polymer sequence of component IDs from `_entity_poly_seq`, if polymeric.
     pub polymer_seq: Vec<String>,
+}
+
+/// Default maximum `C(i)–N(i+1)` distance in Å for polypeptide backbone bonds (ideal: `1.33` Å).
+const DEFAULT_PEPTIDE_MAX_DIST_A: f64 = 2.1;
+/// Default maximum `O3'(i)–P(i+1)` distance in Å for polynucleotide phosphodiester bonds
+/// (ideal: `1.60` Å).
+const DEFAULT_PHOSPHODIESTER_MAX_DIST_A: f64 = 2.3;
+
+/// Configuration for inter-residue polymer backbone bond resolution (polypeptide `C–N` and
+/// polynucleotide `O3'–P`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PolymerLinkOptions {
+    /// Maximum `C(i)–N(i+1)` distance in Å for polypeptide backbone links (default: `2.1` Å).
+    pub peptide_max_dist_a: f64,
+    /// Maximum `O3'(i)–P(i+1)` distance in Å for DNA/RNA phosphodiester links (default: `2.3` Å).
+    pub phosphodiester_max_dist_a: f64,
+    /// Enforce the distance ceiling on frame 0 when coordinates are present (default: `true`),
+    /// preventing spurious links across missing loops / chain breaks.
+    pub check_distance: bool,
+    /// Resolve polypeptide `C(i)–N(i+1)` bonds (default: `true`).
+    pub peptides: bool,
+    /// Resolve polynucleotide `O3'(i)–P(i+1)` bonds (default: `true`).
+    pub nucleotides: bool,
+}
+
+impl Default for PolymerLinkOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PolymerLinkOptions {
+    /// Creates default polymer backbone link options (peptides `≤ 2.1 Å`, nucleotides `≤ 2.3 Å`).
+    pub const fn new() -> Self {
+        Self {
+            peptide_max_dist_a: DEFAULT_PEPTIDE_MAX_DIST_A,
+            phosphodiester_max_dist_a: DEFAULT_PHOSPHODIESTER_MAX_DIST_A,
+            check_distance: true,
+            peptides: true,
+            nucleotides: true,
+        }
+    }
+
+    /// Sets the maximum peptide `C–N` distance in Å.
+    pub const fn with_peptide_max_dist_a(mut self, dist_a: f64) -> Self {
+        self.peptide_max_dist_a = dist_a;
+        self
+    }
+
+    /// Sets the maximum phosphodiester `O3'–P` distance in Å.
+    pub const fn with_phosphodiester_max_dist_a(mut self, dist_a: f64) -> Self {
+        self.phosphodiester_max_dist_a = dist_a;
+        self
+    }
+
+    /// Toggles coordinate distance filtering on frame 0.
+    pub const fn with_check_distance(mut self, enabled: bool) -> Self {
+        self.check_distance = enabled;
+        self
+    }
+
+    /// Toggles polypeptide `C–N` backbone linking.
+    pub const fn with_peptides(mut self, enabled: bool) -> Self {
+        self.peptides = enabled;
+        self
+    }
+
+    /// Toggles polynucleotide `O3'–P` phosphodiester linking.
+    pub const fn with_nucleotides(mut self, enabled: bool) -> Self {
+        self.nucleotides = enabled;
+        self
+    }
+}
+
+/// Internal polymer backbone classification used when linking consecutive residues.
+#[cfg_attr(not(feature = "ccd"), allow(dead_code))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PolymerRole {
+    Peptide,
+    Nucleotide,
+}
+
+impl Structure {
+    /// Appends standard inter-residue polymer backbone bonds (polypeptide `C–N` and DNA/RNA
+    /// `O3'–P`) to [`Self::bonds`] using default [`PolymerLinkOptions`], deduplicating against
+    /// existing bonds.
+    ///
+    /// Returns the number of new [`BondOrigin::PolymerLink`] bonds added.
+    pub fn resolve_polymer_bonds(&mut self) -> usize {
+        self.resolve_polymer_bonds_with(&PolymerLinkOptions::default())
+    }
+
+    /// Appends inter-residue polymer backbone bonds to [`Self::bonds`] according to `options`,
+    /// deduplicating against existing bonds.
+    ///
+    /// Guards against false bonds across chain breaks (using mmCIF `label_seq_id` continuity and
+    /// frame-0 distance ceilings), C-terminal `OXT` carboxylates, non-polymer entities, and
+    /// incompatible alternate conformations (`alt_loc`).
+    ///
+    /// Returns the number of new [`BondOrigin::PolymerLink`] bonds added.
+    pub fn resolve_polymer_bonds_with(&mut self, options: &PolymerLinkOptions) -> usize {
+        let mut seen: std::collections::HashMap<(AtomIdx, AtomIdx, SymmetryCode), usize> =
+            std::collections::HashMap::with_capacity(self.bonds.len() + self.residues.len());
+        for (idx, bond) in self.bonds.iter().enumerate() {
+            seen.insert(canonical_bond_key(bond.a, bond.b, bond.sym_b), idx);
+        }
+        self.resolve_polymer_bonds_with_classifier(options, &mut seen, |_| None)
+    }
+
+    /// Shared polymer-backbone linker accepting an optional external classifier (e.g. wwPDB CCD
+    /// `_chem_comp.type`):
+    /// - `None`: no external classification; fall back to structural backbone-atom signatures.
+    /// - `Some(None)`: explicitly non-polymer (forbid linking).
+    /// - `Some(Some(role))`: explicitly peptide or nucleotide linking residue.
+    pub(crate) fn resolve_polymer_bonds_with_classifier<F>(
+        &mut self,
+        options: &PolymerLinkOptions,
+        seen: &mut std::collections::HashMap<(AtomIdx, AtomIdx, SymmetryCode), usize>,
+        mut classify: F,
+    ) -> usize
+    where
+        F: FnMut(ResidueIdx) -> Option<Option<PolymerRole>>,
+    {
+        if !options.peptides && !options.nucleotides {
+            return 0;
+        }
+
+        let pep_max_sq = options.peptide_max_dist_a * options.peptide_max_dist_a;
+        let nuc_max_sq = options.phosphodiester_max_dist_a * options.phosphodiester_max_dist_a;
+        let coords: Option<&[DVec3]> = if options.check_distance {
+            self.frames.first().map(|f| f.coords.as_slice())
+        } else {
+            None
+        };
+
+        let mut added = 0usize;
+
+        for chain_i in 0..self.chains.len() {
+            let (res_start, res_end) = self.chains[chain_i].residue_range;
+            if res_end <= res_start + 1 {
+                continue;
+            }
+
+            for r_pos in res_start..(res_end - 1) {
+                let res_a = &self.residues[r_pos as usize];
+                let res_b = &self.residues[(r_pos + 1) as usize];
+
+                // Never link residues whose mmCIF entity is non-polymer / water / branched, or
+                // that belong to different entities.
+                if let Some(ea) = res_a.entity_idx {
+                    if self.entities[ea.0 as usize].kind != EntityKind::Polymer {
+                        continue;
+                    }
+                }
+                if let Some(eb) = res_b.entity_idx {
+                    if self.entities[eb.0 as usize].kind != EntityKind::Polymer {
+                        continue;
+                    }
+                }
+                if let (Some(ea), Some(eb)) = (res_a.entity_idx, res_b.entity_idx) {
+                    if ea != eb {
+                        continue;
+                    }
+                }
+
+                // When canonical mmCIF `label_seq_id`s are present, a gap means missing density
+                // between these two residues — never bridge missing residues.
+                if let (Some(sa), Some(sb)) = (res_a.label_seq_id, res_b.label_seq_id) {
+                    if sb != sa + 1 {
+                        continue;
+                    }
+                }
+
+                let atoms_a = &self.atoms[res_a.atom_range.0 as usize..res_a.atom_range.1 as usize];
+                let atoms_b = &self.atoms[res_b.atom_range.0 as usize..res_b.atom_range.1 as usize];
+                if atoms_a.is_empty() || atoms_b.is_empty() {
+                    continue;
+                }
+
+                let hint_a = classify(res_a.idx);
+                let hint_b = classify(res_b.idx);
+
+                // Try polypeptide `C(i) -> N(i+1)`.
+                if options.peptides
+                    && is_peptide_donor(atoms_a, hint_a)
+                    && is_peptide_acceptor(atoms_b, hint_b)
+                {
+                    added += link_atom_pair(
+                        atoms_a,
+                        atoms_b,
+                        |name| name == "C",
+                        |name| name == "N",
+                        true,
+                        coords,
+                        pep_max_sq,
+                        seen,
+                        &mut self.bonds,
+                    );
+                    continue;
+                }
+
+                // Try polynucleotide `O3'(i) -> P(i+1)` (also accepting legacy PDB `O3*`).
+                if options.nucleotides
+                    && is_nucleotide_donor(atoms_a, hint_a)
+                    && is_nucleotide_acceptor(atoms_b, hint_b)
+                {
+                    added += link_atom_pair(
+                        atoms_a,
+                        atoms_b,
+                        |name| name == "O3'" || name == "O3*",
+                        |name| name == "P",
+                        false,
+                        coords,
+                        nuc_max_sq,
+                        seen,
+                        &mut self.bonds,
+                    );
+                }
+            }
+        }
+
+        added
+    }
+}
+
+/// Canonical bond deduplication key: sorts `(a, b)` for intra-ASU edges (`sym_b == 1_555`) and
+/// preserves direction `(a, b, sym_b)` for periodic cross-symmetry edges.
+#[inline]
+pub(crate) fn canonical_bond_key(
+    a: AtomIdx,
+    b: AtomIdx,
+    sym_b: SymmetryCode,
+) -> (AtomIdx, AtomIdx, SymmetryCode) {
+    if sym_b.is_identity() && a > b { (b, a, sym_b) } else { (a, b, sym_b) }
+}
+
+fn is_peptide_donor(atoms: &[Atom], hint: Option<Option<PolymerRole>>) -> bool {
+    match hint {
+        Some(Some(PolymerRole::Peptide)) => atoms.iter().any(|a| a.name == "C"),
+        Some(_) => false,
+        None => {
+            let mut has_n = false;
+            let mut has_ca = false;
+            let mut has_c = false;
+            for a in atoms {
+                match a.name.as_str() {
+                    "N" => has_n = true,
+                    "CA" => has_ca = true,
+                    "C" => has_c = true,
+                    _ => {}
+                }
+            }
+            has_n && has_ca && has_c
+        }
+    }
+}
+
+fn is_peptide_acceptor(atoms: &[Atom], hint: Option<Option<PolymerRole>>) -> bool {
+    match hint {
+        Some(Some(PolymerRole::Peptide)) => atoms.iter().any(|a| a.name == "N"),
+        Some(_) => false,
+        None => {
+            let mut has_n = false;
+            let mut has_ca = false;
+            let mut has_c = false;
+            for a in atoms {
+                match a.name.as_str() {
+                    "N" => has_n = true,
+                    "CA" => has_ca = true,
+                    "C" => has_c = true,
+                    _ => {}
+                }
+            }
+            has_n && has_ca && has_c
+        }
+    }
+}
+
+fn is_nucleotide_donor(atoms: &[Atom], hint: Option<Option<PolymerRole>>) -> bool {
+    match hint {
+        Some(Some(PolymerRole::Nucleotide)) => {
+            atoms.iter().any(|a| a.name == "O3'" || a.name == "O3*")
+        }
+        Some(_) => false,
+        None => {
+            let mut has_o3 = false;
+            let mut has_sugar = false;
+            for a in atoms {
+                match a.name.as_str() {
+                    "O3'" | "O3*" => has_o3 = true,
+                    "C3'" | "C4'" | "C5'" | "C3*" | "C4*" | "C5*" => has_sugar = true,
+                    _ => {}
+                }
+            }
+            has_o3 && has_sugar
+        }
+    }
+}
+
+fn is_nucleotide_acceptor(atoms: &[Atom], hint: Option<Option<PolymerRole>>) -> bool {
+    match hint {
+        Some(Some(PolymerRole::Nucleotide)) => atoms.iter().any(|a| a.name == "P"),
+        Some(_) => false,
+        None => {
+            let mut has_p = false;
+            let mut has_backbone = false;
+            for a in atoms {
+                match a.name.as_str() {
+                    "P" => has_p = true,
+                    "O5'" | "OP1" | "OP2" | "O1P" | "O2P" | "O5*" => has_backbone = true,
+                    _ => {}
+                }
+            }
+            has_p && has_backbone
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn link_atom_pair(
+    atoms_a: &[Atom],
+    atoms_b: &[Atom],
+    match_a: impl Fn(&str) -> bool,
+    match_b: impl Fn(&str) -> bool,
+    skip_if_oxt: bool,
+    coords: Option<&[DVec3]>,
+    max_dist_sq: f64,
+    seen: &mut std::collections::HashMap<(AtomIdx, AtomIdx, SymmetryCode), usize>,
+    bonds: &mut Vec<Bond>,
+) -> usize {
+    let mut added = 0usize;
+    for a in atoms_a.iter().filter(|a| match_a(&a.name)) {
+        // A C-terminal residue carrying `OXT` in a compatible conformer is terminated.
+        if skip_if_oxt
+            && atoms_a.iter().any(|oxt| {
+                oxt.name == "OXT"
+                    && (oxt.alt_loc.is_none() || a.alt_loc.is_none() || oxt.alt_loc == a.alt_loc)
+            })
+        {
+            continue;
+        }
+        for b in atoms_b.iter().filter(|b| match_b(&b.name)) {
+            if a.alt_loc.is_some() && b.alt_loc.is_some() && a.alt_loc != b.alt_loc {
+                continue;
+            }
+            if let Some(pos) = coords {
+                let d2 = pos[a.idx.0 as usize].distance_squared(pos[b.idx.0 as usize]);
+                if d2 > max_dist_sq {
+                    continue;
+                }
+            }
+            let key = canonical_bond_key(a.idx, b.idx, SymmetryCode::IDENTITY);
+            if let std::collections::hash_map::Entry::Vacant(entry) = seen.entry(key) {
+                entry.insert(bonds.len());
+                bonds.push(Bond::new(key.0, key.1, BondOrder::Single, BondOrigin::PolymerLink));
+                added += 1;
+            }
+        }
+    }
+    added
 }

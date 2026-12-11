@@ -38,12 +38,14 @@ pub use error::{
     DocSpan, ParseDiagnostic, Result, Severity, Strictness, StructureError, WriteWarning,
 };
 pub use io::{
-    ReadOptions, ReadSections, StructureFormat, WriteOptions, WriteOutput, WriteReport,
-    decode_text, read_bytes, read_bytes_with, read_file, read_file_with, read_str, read_str_with,
-    write_file, write_file_with, write_string, write_string_with, write_warnings,
+    ReadOptions, ReadSections, StructureFormat, WriteBytesOutput, WriteOptions, WriteOutput,
+    WriteReport, decode_text, read_bytes, read_bytes_with, read_file, read_file_with, read_str,
+    read_str_with, write_bytes, write_bytes_with, write_file, write_file_with, write_string,
+    write_string_with, write_warnings,
 };
 pub use model::{
     Atom, AtomIdx, BfactorKind, Bond, BondOrder, BondOrigin, Chain, ChainIdx, ChainName,
     ConnectionKind, DepositedConnection, DepositedSecStruct, DepositedSecStructKind, EntityIdx,
-    EntityKind, EntityRecord, Frame, FrameIdx, HelixClass, Residue, ResidueIdx, Structure,
+    EntityKind, EntityRecord, Frame, FrameIdx, HelixClass, PolymerLinkOptions, Residue, ResidueIdx,
+    Structure,
 };
