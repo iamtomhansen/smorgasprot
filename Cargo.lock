@@ -3322,7 +3322,6 @@ name = "smorgasprot-core"
 version = "0.1.0"
 dependencies = [
  "chematic",
- "flate2",
  "glam",
  "rayon",
  "serde",

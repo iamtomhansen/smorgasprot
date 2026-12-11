@@ -221,19 +221,21 @@ smorgasprot-structure/
     ├── model.rs            # Canonical internal model (Structure, Frame, Chain, Residue, Atom, Bond)
     ├── crystal.rs          # UnitCell, SpaceGroup, SymOp, SymmetryCode, assemblies, symmetry engine
     ├── edit.rs             # Opinion-free geometric & topological structural mutations
-    ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdPack (migrated in Step 4)
+    ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdBlocks, intra-CCD bond resolution
+    │   └── ccd/
+    │       └── pack.rs     # Native-only indexed multi-member gzip CcdPack
     └── io.rs               # Format detection, ReadOptions/ReadSections, gzip decode, R/W dispatch
         └── io/
             ├── mmcif.rs            # Public facade for PDBx/mmCIF I/O
-            │   └── mmcif/cur_coords
+            │   └── mmcif/
             │       ├── lexer.rs    # Zero-copy STAR/CIF 1.1 tokenizer with DocSpan diagnostics
             │       ├── document.rs # Lossless CifDocument / CifBlock / CifCategory (database-like access)
-            │       ├── reader.rs   # Native CifBlock → Structure reader (ReadOptions-aware)
-            │       └── writer.rs   # (Step 4) Structure → PDBx/mmCIF text serialization
+            │       ├── reader.rs   # Native CifBlock → Structure reader (ReadOptions-aware + inline CCD harvesting)
+            │       └── writer.rs   # (Planned) Structure → PDBx/mmCIF text serialization
             └── pdb.rs              # Public facade for legacy PDB I/O
                 └── pdb/
                     ├── reader.rs   # Native PDB v3.30 fixed-column reader (Hybrid-36, REMARK 350, LINK/CONECT)
-                    └── writer.rs   # (Step 4) Structure → PDB text serialization
+                    └── writer.rs   # (Planned) Structure → PDB text serialization
 ```
 
 ---
@@ -246,9 +248,7 @@ smorgasprot-structure/
    `Residue`, `Atom`, `Bond`) from cross-format deposited metadata (`DepositedConnection`,
    `DepositedSecStruct`, `EntityRecord`) while keeping format-specific schemas inside `io/mmcif/`
    and `io/pdb/`.
-3. **CCD migration timing (Step 4):** `CcdLibrary`, `CcdBlocks`, and `CcdPack` currently remain in
-   `smorgasprot-core::chemistry::ccd` until `ccd::parse_chem_comp` is wired onto
-   `io::mmcif::document` to replace `chematic::mol::parse_ccd_component` with zero `chematic`
-   dependency.
+3. **`CcdPack` evolution:** Batch offset-sorted reads (`get_many`), POSIX atomic rename ordering,
+   thread-safe temp filenames, optional `compact()`, and `StructureError` integration.
 4. **Anisotropic displacement side-table layout:** `Option<Vec<[f32; 6]>>` (dense when present) vs.
    sorted `Vec<(AtomIdx, [f32; 6])>` (sparse when only a subset of atoms has `ANISOU`).

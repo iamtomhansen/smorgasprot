@@ -11,7 +11,7 @@ description = "High-performance macromolecular & chemical structure I/O, data mo
 default = ["serde", "ccd", "rayon"]
 # Serialize / Deserialize support for structural types.
 serde = ["dep:serde", "glam/serde"]
-# wwPDB Chemical Component Dictionary data structures (and native-only packs, planned).
+# wwPDB Chemical Component Dictionary library, bond resolution, and native-only indexed packs.
 ccd = []
 # Parallel parsing and crystallographic operations on native targets (no-op on wasm32).
 rayon = ["dep:rayon"]

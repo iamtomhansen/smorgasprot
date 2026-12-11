@@ -51,14 +51,76 @@
 //!   https://doi.org/10.1093/bioinformatics/btp352
 //!
 //! ## TODO
-//! - Would zstd or a db system be an improvement over this handrolled bgzf? Hard to say.
+//! - Evaluate batch lookup (`get_many`) sorting seeks by offset to avoid per-lookup `open` churn.
+//! - Evaluate optional `compact()` for append-only packs with many overwritten definitions.
+//! 
+//! ORIGINAL DOC STRING FOR COMPARISON LATER:
+//! wwPDB Chemical Component Dictionary (CCD) definitions looked up by component ID: in memory
+//! ([`CcdLibrary`]) and in indexed packs on disk ([`pack`]).
+//!
+//! ## Summary
+//! A [`CcdLibrary`] holds the CCD definitions that have been loaded into memory, one CIF `data_`
+//! block per [`ComponentId`]. Definitions are loaded from CCD text in any form:
+//! - embedded in a session file
+//! - a data file on disk ([`CcdLibrary::add_file`])
+//! - bytes already in memory ([`CcdLibrary::add_bytes`])
+//! - bytes fetched from a public server
+//!
+//! Any of which can be gzipped and can contain multiple `data_` blocks.
+//!
+//! [`CcdBlocks`] is the one splitter for all, and streams blocks for callers that store them
+//! elsewhere (e.g. in a [`pack`]). [`CcdLibrary::component`] parses one definition on demand with
+//! chematic's [`parse_ccd_component`]; [`CcdLibrary::missing`] reports which requested IDs are
+//! not loaded. [`modified_date`] reads a definition's version stamp. A missing ID is returned as
+//! data ([`CcdLookupError::NotLoaded`]) and never fetched: deciding where else to look is the
+//! caller's job (in practice, the app crate).
+//!
+//! ## Terms
+//! - **Loaded**: held in memory by a `CcdLibrary`. Everything this module answers is about
+//!   loaded definitions; "not loaded" does not mean "absent from the CCD".
+//! - **Source**: CCD text handed to the library (a file, a downloaded payload, a session's
+//!   embedded definitions). The library copies each block out of it and keeps no reference to
+//!   the source, its path, or its other contents.
+//! - **Pack**: definitions on disk in the indexed format of [`pack`], read and written at paths
+//!   the caller gives.
+//! - **Fetch**: downloads from wwPDB/RCSB, and deciding where packs live. Both belong to the app
+//!   crate; this module never touches the network.
+//!
+//! ## Considerations
+//! - **One parser**: chematic's reader accepts exactly one data block per call, so this module
+//!   only splits text into blocks ([`CcdBlocks`]); every definition is interpreted by chematic.
+//!   The verbatim block is kept ([`CcdLibrary::block_text`]) so callers can serialize the
+//!   definitions they used.
+//! - **Index key**: the `data_` header is used as the ID (it equals `_chem_comp.id` throughout the
+//!   wwPDB distribution); chematic still validates `_chem_comp.id` when a block is parsed.
+//! - **Precedence**: loading a block whose ID is already loaded replaces the old definition, so
+//!   newer or fetched definitions override bundled ones. Iteration is sorted (`BTreeMap`).
+//! - **Memory**: each block is stored as its own allocation, so [`CcdLibrary::remove`],
+//!   [`CcdLibrary::retain`], [`CcdLibrary::clear`], and replaced definitions free their text
+//!   immediately. Sources are read line by line, so loading never holds a whole source in memory
+//!   alongside the library. The full dictionary is ~530 MB of text once loaded.
+//! - **Scope**: expects component definitions (`components.cif`, `aa-variants-v1.cif`). Other
+//!   wwPDB files with `data_` blocks (e.g. `chem_comp_model.cif`) would be stored under their own
+//!   block names, not as components. Text before the first `data_` line is ignored.
+//!   `aa-variants-v1.cif` also carries older copies of the 20 parent amino acids, so load it
+//!   before `components.cif` and let the current definitions replace them.
+//!
+//! ## References
+//! - Westbrook, J. D. et al. (2015). The chemical component dictionary: complete descriptions of
+//!   constituent molecules in experimentally determined 3D macromolecules in the Protein Data
+//!   Bank. https://doi.org/10.1093/bioinformatics/btu789
+//!
+//! ## TODO
+//! - Gzip detection duplicates `structure::ingest::decode_structure_text`; a shared decoder
+//!   below both `chemistry` and `structure` would remove the copy.
 
-use super::{ComponentId, modified_date};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+
+use super::{ComponentId, modified_date};
 
 /// First line of every index. Increment the number if the row layout ever changes.
 const FORMAT_LINE: &str = "# smorgasprot CCD pack index, format 1";
@@ -197,12 +259,7 @@ impl CcdPack {
                 let index = PackIndex::parse(&text)
                     .map_err(|e| format!("{}: {e}", index_path.display()))?;
                 let index_stamp = file_stamp(&index_path);
-                Ok(Self {
-                    data_path,
-                    index_path,
-                    index,
-                    index_stamp,
-                })
+                Ok(Self { data_path, index_path, index, index_stamp })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if data_path.exists() {
@@ -289,9 +346,7 @@ impl CcdPack {
             .create(true)
             .open(&self.index_path)
             .map_err(|e| format!("Failed to open {index_name}: {e}"))?;
-        index_file
-            .lock()
-            .map_err(|e| format!("Failed to lock {index_name}: {e}"))?;
+        index_file.lock().map_err(|e| format!("Failed to lock {index_name}: {e}"))?;
         let mut text = String::new();
         index_file
             .read_to_string(&mut text)
@@ -347,18 +402,12 @@ impl CcdPack {
         data.sync_data().map_err(fail)?;
 
         // 4. Append the rows, after a header if the index is new.
-        let mut out = if text.is_empty() {
-            self.index.header_text()
-        } else {
-            String::new()
-        };
+        let mut out = if text.is_empty() { self.index.header_text() } else { String::new() };
         out.push_str(&rows);
         index_file
             .write_all(out.as_bytes())
             .map_err(|e| format!("Failed to write {index_name}: {e}"))?;
-        index_file
-            .sync_data()
-            .map_err(|e| format!("Failed to write {index_name}: {e}"))?;
+        index_file.sync_data().map_err(|e| format!("Failed to write {index_name}: {e}"))?;
         self.index_stamp = file_stamp(&self.index_path);
         let count = added.len();
         self.index.entries.extend(added);
@@ -397,12 +446,7 @@ impl CcdPack {
         std::fs::rename(&tmp_data, &data_path).map_err(fail)?;
         std::fs::rename(&tmp_index, &index_path).map_err(fail)?;
         let index_stamp = file_stamp(&index_path);
-        Ok(Self {
-            data_path,
-            index_path,
-            index,
-            index_stamp,
-        })
+        Ok(Self { data_path, index_path, index, index_stamp })
     }
 
     /// Rebuilds the index of the data file `data_path` by reading every member's gzip name,
@@ -455,12 +499,7 @@ impl CcdPack {
             .and_then(|()| std::fs::rename(&tmp_index, &index_path));
         written.map_err(|e| format!("Failed to write {}: {e}", index_path.display()))?;
         let index_stamp = file_stamp(&index_path);
-        Ok(Self {
-            data_path,
-            index_path,
-            index,
-            index_stamp,
-        })
+        Ok(Self { data_path, index_path, index, index_stamp })
     }
 }
 
@@ -474,14 +513,9 @@ fn write_pack(
 ) -> Result<PackIndex, String> {
     let fail = |e: std::io::Error| format!("Failed to write {}: {e}", data_path.display());
     let mut data = BufWriter::new(File::create(data_path).map_err(fail)?);
-    let provenance = provenance
-        .iter()
-        .map(|(key, value)| (one_line(key), one_line(value)))
-        .collect();
-    let mut index = PackIndex {
-        provenance,
-        entries: BTreeMap::new(),
-    };
+    let provenance =
+        provenance.iter().map(|(key, value)| (one_line(key), one_line(value))).collect();
+    let mut index = PackIndex { provenance, entries: BTreeMap::new() };
     let mut text = index.header_text();
     let mut offset = 0;
     for block in blocks {
@@ -523,9 +557,7 @@ fn encode_member(id: &ComponentId, block: &str) -> Result<Vec<u8>, String> {
 fn decode_member(id: &ComponentId, member: &[u8]) -> Result<String, String> {
     let mut decoder = flate2::read::GzDecoder::new(member);
     let mut text = String::new();
-    decoder
-        .read_to_string(&mut text)
-        .map_err(|e| format!("Failed to decompress {id}: {e}"))?;
+    decoder.read_to_string(&mut text).map_err(|e| format!("Failed to decompress {id}: {e}"))?;
     let name = decoder.header().and_then(|h| h.filename());
     if name != Some(id.as_str().as_bytes()) {
         return Err(format!(
@@ -544,21 +576,14 @@ fn row(id: &ComponentId, entry: &PackEntry) -> String {
 /// Parses one index row (without its newline); `None` for anything else, e.g. the column line.
 fn parse_row(line: &str) -> Option<(ComponentId, PackEntry)> {
     let mut fields = line.split('\t');
-    let (id, offset, length, modified) = (
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-        fields.next()?,
-    );
+    let (id, offset, length, modified) =
+        (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
     if fields.next().is_some() || id.is_empty() {
         return None;
     }
     let modified = (modified != UNKNOWN_DATE).then(|| modified.to_owned());
-    let entry = PackEntry {
-        offset: offset.parse().ok()?,
-        length: length.parse().ok()?,
-        modified,
-    };
+    let entry =
+        PackEntry { offset: offset.parse().ok()?, length: length.parse().ok()?, modified };
     Some((ComponentId::new(id), entry))
 }
 
@@ -577,7 +602,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chemistry::ccd::{CcdBlocks, CcdLibrary};
+    use crate::ccd::{CcdBlocks, CcdLibrary};
 
     const GLY: &str = "data_GLY\n_chem_comp.id GLY\n_chem_comp.pdbx_modified_date 2023-11-03\n";
     const HOH: &str = "data_HOH\n_chem_comp.id HOH\n_chem_comp.pdbx_modified_date ?\n";
@@ -627,10 +652,7 @@ mod tests {
         .unwrap();
         assert_eq!(pack.get(&id("GLY")).unwrap().as_deref(), Some(GLY));
         assert_eq!(pack.get(&id("HEM")).unwrap(), None);
-        assert_eq!(
-            pack.entry(&id("GLY")).unwrap().modified.as_deref(),
-            Some("2023-11-03")
-        );
+        assert_eq!(pack.entry(&id("GLY")).unwrap().modified.as_deref(), Some("2023-11-03"));
         assert_eq!(pack.entry(&id("HOH")).unwrap().modified, None);
 
         let reopened = CcdPack::open(dir.pack()).unwrap();
@@ -644,13 +666,7 @@ mod tests {
     #[test]
     fn data_files_read_as_ordinary_ccd_text() {
         let dir = TempDir::new("plain");
-        CcdPack::create(
-            dir.pack(),
-            Vec::new(),
-            blocks(&format!("{GLY}{HOH}")),
-            || false,
-        )
-        .unwrap();
+        CcdPack::create(dir.pack(), Vec::new(), blocks(&format!("{GLY}{HOH}")), || false).unwrap();
         let mut lib = CcdLibrary::new();
         assert_eq!(lib.add_file(dir.pack()), Ok(2));
         assert_eq!(lib.block_text(&id("HOH")), Some(HOH));
@@ -760,11 +776,11 @@ mod tests {
 
     /// The full development dictionary in `ccd/` (gitignored; skipped silently when absent) as
     /// one pack, variants first so the main dictionary's parent amino acids win. Run with
-    /// `cargo test --release -p smorgasprot-core -- --ignored`.
+    /// `cargo test --release -p smorgasprot-structure -- --ignored`.
     #[test]
     #[ignore]
     fn full_dictionary_pack() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ccd");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ccd");
         let (Ok(variants), Ok(main)) = (
             File::open(root.join("aa-variants-v1.cif.gz")),
             File::open(root.join("components.cif.gz")),

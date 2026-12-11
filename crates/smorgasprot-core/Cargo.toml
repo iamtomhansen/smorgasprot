@@ -12,7 +12,6 @@ glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smorgasprot-structure.workspace = true
-flate2 = "1.1"
 chematic = { workspace = true }
 
 # Browsers have no threads without extra build and hosting setup, so `parallel` runs sequentially

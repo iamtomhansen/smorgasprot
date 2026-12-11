@@ -261,6 +261,13 @@ impl ReadOptions {
         self.strictness = strictness;
         self
     }
+
+    /// Toggles harvesting of embedded `_chem_comp_atom` / `_chem_comp_bond` blocks into
+    /// [`Structure::inline_components`].
+    pub const fn with_inline_components(mut self, enabled: bool) -> Self {
+        self.sections.inline_components = enabled;
+        self
+    }
 }
 
 impl Default for ReadOptions {

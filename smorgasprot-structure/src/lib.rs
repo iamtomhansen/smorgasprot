@@ -22,6 +22,11 @@ pub mod error;
 pub mod io;
 pub mod model;
 
+#[cfg(feature = "ccd")]
+pub use ccd::{
+    BondResolutionReport, BondResolveOptions, CcdBlocks, CcdLibrary, CcdLookupError, ChemComp,
+    ChemCompAtom, ChemCompBond, ComponentId, modified_date, parse_chem_comp,
+};
 pub use crystal::{
     AssemblyDef, AssemblyGen, CrystalInfo, SpaceGroup, SpecialPosition, StructOper, SymOp,
     SymmetryCode, UnitCell,

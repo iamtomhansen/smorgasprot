@@ -39,7 +39,7 @@ use crate::crystal::{
 };
 use crate::element::Element;
 use crate::error::{Result, Strictness, StructureError};
-use crate::io::mmcif::document::{CifBlock, CifCategory, CifDocument, CifRow};
+use crate::io::mmcif::document::{CifBlock, CifCategory, CifDocument, CifRow, CifValue};
 use crate::io::mmcif::extract_sec_struct_from_block;
 use crate::io::{ReadOptions, structure_name};
 use crate::model::{
@@ -59,7 +59,20 @@ pub fn read(name: &str, text: &str, options: &ReadOptions) -> Result<Structure> 
         .first_block()
         .ok_or_else(|| StructureError::EmptyStructure { name: name.to_owned() })?;
 
-    build_structure_from_block(name, block, options)
+    let mut structure = build_structure_from_block(name, block, options)?;
+
+    // 2. Harvest any additional `data_` blocks carrying `_chem_comp_atom` definitions (e.g.
+    //    Phenix / AceDRG / ReadySet multi-block restraint mmCIFs).
+    if options.sections.inline_components && doc.blocks.len() > 1 {
+        for extra in &doc.blocks[1..] {
+            merge_inline_components(
+                &mut structure.inline_components,
+                harvest_inline_components_from_block(extra),
+            );
+        }
+    }
+
+    Ok(structure)
 }
 
 /// Converts a single parsed [`CifBlock`] into a [`Structure`] under `options`.
@@ -126,6 +139,13 @@ pub fn build_structure_from_block(
         Vec::new()
     };
 
+    // 7. Inline CCD component definitions embedded inside the primary block (e.g. AF3/Boltz/Chai).
+    let inline_components = if options.sections.inline_components {
+        harvest_inline_components_from_block(block)
+    } else {
+        Vec::new()
+    };
+
     Ok(Structure {
         name: structure_name(name),
         chains,
@@ -138,7 +158,7 @@ pub fn build_structure_from_block(
         entities,
         crystal,
         assemblies,
-        inline_components: Vec::new(),
+        inline_components,
     })
 }
 
@@ -948,3 +968,207 @@ fn parse_bond_order(raw: &str) -> Option<BondOrder> {
         _ => None,
     }
 }
+
+// --- Inline CCD Component Harvesting ------------------------------------------------------------
+
+/// Harvests standalone `data_<COMP_ID>` CIF blocks from any `_chem_comp_atom` (and matching
+/// `_chem_comp` / `_chem_comp_bond`) tables inside `block`.
+///
+/// Standard PDB mmCIF structure blocks contain only `_chem_comp` summaries without
+/// `_chem_comp_atom`; those return an empty vector with zero allocation.
+fn harvest_inline_components_from_block(block: &CifBlock<'_>) -> Vec<(String, String)> {
+    let Some(atom_cat) = block.category("chem_comp_atom") else {
+        return Vec::new();
+    };
+    if atom_cat.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Group `_chem_comp_atom` rows by normalized uppercase `comp_id` in order of appearance.
+    let fallback_id = block
+        .category("chem_comp")
+        .and_then(|c| c.str_value("id"))
+        .or_else(|| {
+            let stripped = block.name.strip_prefix("comp_").unwrap_or(block.name);
+            (!stripped.is_empty()).then_some(stripped)
+        });
+    let atom_comp_col = atom_cat.col_index("comp_id");
+
+    let mut comp_order: Vec<String> = Vec::new();
+    let mut atom_rows: HashMap<String, Vec<usize>> = HashMap::new();
+    for (row_idx, row) in atom_cat.rows().enumerate() {
+        let raw_id = atom_comp_col.and_then(|c| row.str(c)).or(fallback_id);
+        let Some(raw_id) = raw_id else {
+            continue;
+        };
+        let id = raw_id.trim().to_ascii_uppercase();
+        if id.is_empty() {
+            continue;
+        }
+        atom_rows
+            .entry(id.clone())
+            .or_insert_with(|| {
+                comp_order.push(id);
+                Vec::new()
+            })
+            .push(row_idx);
+    }
+    if comp_order.is_empty() {
+        return Vec::new();
+    }
+
+    // 2. Index optional `_chem_comp` metadata rows by uppercase `id`.
+    let meta_cat = block.category("chem_comp");
+    let mut meta_rows: HashMap<String, usize> = HashMap::new();
+    if let Some(cat) = meta_cat {
+        let id_col = cat.col_index("id");
+        for (row_idx, row) in cat.rows().enumerate() {
+            if let Some(raw_id) = id_col.and_then(|c| row.str(c)).or(fallback_id) {
+                let id = raw_id.trim().to_ascii_uppercase();
+                if !id.is_empty() {
+                    meta_rows.entry(id).or_insert(row_idx);
+                }
+            }
+        }
+    }
+
+    // 3. Index optional `_chem_comp_bond` rows by uppercase `comp_id`.
+    let bond_cat = block.category("chem_comp_bond");
+    let mut bond_rows: HashMap<String, Vec<usize>> = HashMap::new();
+    if let Some(cat) = bond_cat {
+        let comp_col = cat.col_index("comp_id");
+        for (row_idx, row) in cat.rows().enumerate() {
+            let raw_id = comp_col.and_then(|c| row.str(c)).or_else(|| {
+                (comp_order.len() == 1).then(|| comp_order[0].as_str()).or(fallback_id)
+            });
+            if let Some(raw_id) = raw_id {
+                let id = raw_id.trim().to_ascii_uppercase();
+                if !id.is_empty() {
+                    bond_rows.entry(id).or_default().push(row_idx);
+                }
+            }
+        }
+    }
+
+    // 4. Emit one valid, standalone `data_<COMP_ID>` block per component.
+    let mut out = Vec::with_capacity(comp_order.len());
+    for comp_id in comp_order {
+        let mut text = String::new();
+        text.push_str("data_");
+        text.push_str(&comp_id);
+        text.push('\n');
+
+        if let (Some(cat), Some(&row_idx)) = (meta_cat, meta_rows.get(&comp_id)) {
+            let row = cat.row(row_idx);
+            for (col_idx, col_name) in cat.columns.iter().enumerate() {
+                text.push_str("_chem_comp.");
+                text.push_str(col_name);
+                text.push(' ');
+                write_cif_value(&mut text, row.get(col_idx));
+                text.push('\n');
+            }
+        } else {
+            text.push_str("_chem_comp.id ");
+            write_cif_value(&mut text, CifValue::Value(&comp_id));
+            text.push('\n');
+        }
+
+        if let Some(indices) = atom_rows.get(&comp_id) {
+            write_cif_loop(&mut text, "chem_comp_atom", atom_cat, indices);
+        }
+        if let (Some(cat), Some(indices)) = (bond_cat, bond_rows.get(&comp_id))
+            && !indices.is_empty()
+        {
+            write_cif_loop(&mut text, "chem_comp_bond", cat, indices);
+        }
+
+        out.push((comp_id, text));
+    }
+    out
+}
+
+/// Merges `incoming` inline components into `dst`, replacing any existing block with the same ID
+/// while preserving insertion order.
+fn merge_inline_components(dst: &mut Vec<(String, String)>, incoming: Vec<(String, String)>) {
+    for (id, text) in incoming {
+        if let Some(existing) = dst.iter_mut().find(|(k, _)| *k == id) {
+            existing.1 = text;
+        } else {
+            dst.push((id, text));
+        }
+    }
+}
+
+/// Formats a subset of rows from `cat` as a CIF `loop_` table.
+fn write_cif_loop(out: &mut String, category_name: &str, cat: &CifCategory<'_>, rows: &[usize]) {
+    out.push_str("loop_\n");
+    for col_name in &cat.columns {
+        out.push('_');
+        out.push_str(category_name);
+        out.push('.');
+        out.push_str(col_name);
+        out.push('\n');
+    }
+    for &row_idx in rows {
+        let row = cat.row(row_idx);
+        for col_idx in 0..cat.columns.len() {
+            if col_idx > 0 {
+                out.push(' ');
+            }
+            write_cif_value(out, row.get(col_idx));
+        }
+        out.push('\n');
+    }
+}
+
+/// Appends `val` to `out` with valid CIF 1.1 quoting when needed.
+fn write_cif_value(out: &mut String, val: CifValue<'_>) {
+    match val {
+        CifValue::Inapplicable => out.push('.'),
+        CifValue::Missing => out.push('?'),
+        CifValue::Value(s) => {
+            if s.is_empty() {
+                out.push_str("''");
+            } else if s.contains('\n') || s.contains('\r') {
+                out.push_str("\n;");
+                out.push_str(s);
+                out.push_str("\n;");
+            } else if needs_cif_quoting(s) {
+                if !s.contains('\'') {
+                    out.push('\'');
+                    out.push_str(s);
+                    out.push('\'');
+                } else if !s.contains('"') {
+                    out.push('"');
+                    out.push_str(s);
+                    out.push('"');
+                } else {
+                    out.push_str("\n;");
+                    out.push_str(s);
+                    out.push_str("\n;");
+                }
+            } else {
+                out.push_str(s);
+            }
+        }
+    }
+}
+
+/// Returns true if `s` must be quoted to remain an unambiguous CIF 1.1 data value.
+fn needs_cif_quoting(s: &str) -> bool {
+    if s == "." || s == "?" {
+        return true;
+    }
+    let first = s.as_bytes()[0];
+    if matches!(first, b'_' | b'#' | b'$' | b'\'' | b'"' | b'[' | b']' | b';') {
+        return true;
+    }
+    if s.bytes().any(|b| b.is_ascii_whitespace() || b == b'\'' || b == b'"') {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("data_")
+        || lower.starts_with("save_")
+        || matches!(lower.as_str(), "loop_" | "stop_" | "global_")
+}
+
