@@ -28,8 +28,10 @@ pub use ccd::{
     ChemCompAtom, ChemCompBond, ComponentId, modified_date, parse_chem_comp,
 };
 pub use crystal::{
-    AssemblyDef, AssemblyGen, CrystalInfo, SpaceGroup, SpecialPosition, StructOper, SymOp,
-    SymmetryCode, UnitCell,
+    AssemblyDef, AssemblyGen, CrystalInfo, CrystalSystem, ExpandOptions, SpaceGroup,
+    SpaceGroupEntry, SpecialPosition, StructOper, SymOp, SymmetryCode, SymmetryPartner, UnitCell,
+    detect_special_positions, expand_assembly, expand_assembly_with, expand_unit_cell,
+    expand_unit_cell_with, parse_hall_symbol, symmetry_partners,
 };
 pub use element::{Element, ParseElementError};
 pub use error::{DocSpan, ParseDiagnostic, Result, Severity, Strictness, StructureError};

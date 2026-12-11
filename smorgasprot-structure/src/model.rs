@@ -376,14 +376,50 @@ pub enum BondOrigin {
     Geometric,
 }
 
-/// A covalent bond between two atoms in [`Structure::atoms`].
+/// A covalent bond between atom `a` (in the identity asymmetric unit `1_555`) and atom `b`
+/// (transformed by [`Self::sym_b`], which is [`SymmetryCode::IDENTITY`] for ordinary intra-ASU
+/// bonds).
+///
+/// Storing periodic/symmetry-crossing bonds directly on [`Bond`] preserves exact valence and
+/// covalent state (e.g. crystallographic disulfides in `7XE6`) without injecting synthetic dummy
+/// atoms into [`Structure::atoms`].
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Bond {
     pub a: AtomIdx,
     pub b: AtomIdx,
+    /// Crystallographic symmetry image of atom `b` relative to atom `a` (`1_555` = intra-ASU).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sym_b: SymmetryCode,
     pub order: BondOrder,
     pub origin: BondOrigin,
+}
+
+impl Bond {
+    /// Creates an ordinary intra-ASU covalent bond (`sym_b = 1_555`).
+    #[inline]
+    pub const fn new(a: AtomIdx, b: AtomIdx, order: BondOrder, origin: BondOrigin) -> Self {
+        Self { a, b, sym_b: SymmetryCode::IDENTITY, order, origin }
+    }
+
+    /// Creates a symmetry-crossing (periodic) covalent bond between `a` (`1_555`) and `b` at
+    /// `sym_b`.
+    #[inline]
+    pub const fn periodic(
+        a: AtomIdx,
+        b: AtomIdx,
+        sym_b: SymmetryCode,
+        order: BondOrder,
+        origin: BondOrigin,
+    ) -> Self {
+        Self { a, b, sym_b, order, origin }
+    }
+
+    /// Returns true if both bonded atoms lie in the identity asymmetric unit (`sym_b == 1_555`).
+    #[inline]
+    pub const fn is_intra_asu(&self) -> bool {
+        self.sym_b.is_identity()
+    }
 }
 
 /// Official wwPDB connection types from `_struct_conn_type.id` (plus PDB `CONECT`/`LINK`/`SSBOND`).

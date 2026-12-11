@@ -240,31 +240,49 @@ ZN ZN ZN 2
     //   CA(0)-CB_A(1), CA(0)-CB_B(3), CB_A(1)-SG_A(2), CB_B(3)-SG_B(4) => 4 bonds.
     //   NEVER CB_A(1)-SG_B(4) or CB_B(3)-SG_A(2)!
     // Explicit connections:
-    //   dis1: SG_A(2)-SG2(5) => 1 new explicit bond
+    //   dis1: SG_A(2)-SG2(5) => 1 new intra-ASU explicit bond
     //   dup1: CA(0)-CB_A(1) => deduplicated against CCD template (0 new)
-    //   sym1: symmetry partner 2_555 => excluded from intra-ASU bonds
+    //   sym1: SG2(5)-SG2(5) [2_555] => 1 new periodic cross-symmetry bond
     //   met1: metal coordination => non-covalent, excluded
     assert_eq!(report.ccd_bonds_added, 4);
     assert_eq!(report.explicit_bonds_added, 1);
+    assert_eq!(report.cross_symmetry_bonds_added, 1);
     assert!(report.missing_components.is_empty());
+    assert_eq!(structure.bonds.len(), 6);
+
+    let has_intra = |a: u32, b: u32| {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        structure.bonds.iter().any(|bond| bond.is_intra_asu() && bond.a.0 == lo && bond.b.0 == hi)
+    };
+    assert!(has_intra(0, 1)); // CA - CB(A)
+    assert!(has_intra(0, 3)); // CA - CB(B)
+    assert!(has_intra(1, 2)); // CB(A) - SG(A)
+    assert!(has_intra(3, 4)); // CB(B) - SG(B)
+    assert!(!has_intra(1, 4)); // cross-altloc forbidden
+    assert!(!has_intra(3, 2)); // cross-altloc forbidden
+    assert!(has_intra(2, 5)); // explicit disulfide
+    assert!(structure.bonds.iter().any(|bond| {
+        !bond.is_intra_asu()
+            && bond.a.0 == 5
+            && bond.b.0 == 5
+            && bond.sym_b == smorgasprot_structure::SymmetryCode::parse("2_555").unwrap()
+    }));
+
+    // Intra-ASU explicit only mode skips cross-symmetry connections.
+    let intra_only = structure.resolve_ccd_bonds_with(
+        &lib,
+        &BondResolveOptions::default().with_cross_symmetry_connections(false),
+    );
+    assert_eq!(intra_only.ccd_bonds_added, 4);
+    assert_eq!(intra_only.explicit_bonds_added, 1);
+    assert_eq!(intra_only.cross_symmetry_bonds_added, 0);
     assert_eq!(structure.bonds.len(), 5);
 
-    let has_bond = |a: u32, b: u32| {
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        structure.bonds.iter().any(|bond| bond.a.0 == lo && bond.b.0 == hi)
-    };
-    assert!(has_bond(0, 1)); // CA - CB(A)
-    assert!(has_bond(0, 3)); // CA - CB(B)
-    assert!(has_bond(1, 2)); // CB(A) - SG(A)
-    assert!(has_bond(3, 4)); // CB(B) - SG(B)
-    assert!(!has_bond(1, 4)); // cross-altloc forbidden
-    assert!(!has_bond(3, 2)); // cross-altloc forbidden
-    assert!(has_bond(2, 5)); // explicit disulfide
-
-    // CCD-only mode skips explicit connections.
+    // CCD-only mode skips all explicit connections.
     let ccd_only_report = structure.resolve_ccd_bonds_with(&lib, &BondResolveOptions::ccd_only());
     assert_eq!(ccd_only_report.ccd_bonds_added, 4);
     assert_eq!(ccd_only_report.explicit_bonds_added, 0);
+    assert_eq!(ccd_only_report.cross_symmetry_bonds_added, 0);
     assert_eq!(structure.bonds.len(), 4);
 }
 

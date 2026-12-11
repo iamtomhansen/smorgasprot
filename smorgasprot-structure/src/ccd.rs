@@ -612,6 +612,10 @@ pub struct BondResolveOptions {
     /// `disulf`, `modres`, `CONECT`, `LINK`, `SSBOND`) into [`Structure::bonds`] with
     /// [`BondOrigin::Explicit`], deduplicated against CCD template bonds. Default: `true`.
     pub include_explicit_connections: bool,
+    /// Also promote covalent cross-symmetry [`crate::model::DepositedConnection`] records (e.g.
+    /// crystallographic disulfides in `7XE6`) as periodic [`Bond`]s with `sym_b != 1_555`
+    /// (requires `include_explicit_connections`). Default: `true`.
+    pub include_cross_symmetry_connections: bool,
     /// Clear existing [`Structure::bonds`] before resolving (default: `true`). When `false`,
     /// existing bonds are preserved and deduplicated against newly resolved bonds.
     pub replace_existing: bool,
@@ -622,6 +626,7 @@ impl Default for BondResolveOptions {
         Self {
             include_inline_components: true,
             include_explicit_connections: true,
+            include_cross_symmetry_connections: true,
             replace_existing: true,
         }
     }
@@ -634,6 +639,7 @@ impl BondResolveOptions {
         Self {
             include_inline_components: false,
             include_explicit_connections: false,
+            include_cross_symmetry_connections: false,
             replace_existing: true,
         }
     }
@@ -644,9 +650,15 @@ impl BondResolveOptions {
         self
     }
 
-    /// Toggle whether covalent intra-ASU [`crate::model::DepositedConnection`]s are merged.
+    /// Toggle whether covalent [`crate::model::DepositedConnection`]s are merged.
     pub const fn with_explicit_connections(mut self, enabled: bool) -> Self {
         self.include_explicit_connections = enabled;
+        self
+    }
+
+    /// Toggle whether covalent cross-symmetry connections are promoted as periodic [`Bond`]s.
+    pub const fn with_cross_symmetry_connections(mut self, enabled: bool) -> Self {
+        self.include_cross_symmetry_connections = enabled;
         self
     }
 
@@ -664,6 +676,9 @@ pub struct BondResolutionReport {
     pub ccd_bonds_added: usize,
     /// Number of intra-ASU covalent bonds added from [`Structure::deposited_connections`].
     pub explicit_bonds_added: usize,
+    /// Number of cross-symmetry (periodic, `sym_b != 1_555`) covalent bonds added from
+    /// [`Structure::deposited_connections`].
+    pub cross_symmetry_bonds_added: usize,
     /// Residues whose `comp_id` had no valid definition in `library` or inline components.
     pub unresolved_residues: Vec<ResidueIdx>,
     /// Deduplicated set of component IDs that were not loaded in `library` or inline components.
@@ -680,8 +695,8 @@ impl Structure {
     }
 
     /// Populates [`Self::bonds`] with altloc-aware intra-residue covalent bonds from `library`
-    /// (and [`Self::inline_components`]), merged with covalent intra-ASU
-    /// [`Self::deposited_connections`], using default [`BondResolveOptions`].
+    /// (and [`Self::inline_components`]), merged with covalent [`Self::deposited_connections`]
+    /// (including periodic cross-symmetry bonds), using default [`BondResolveOptions`].
     pub fn resolve_ccd_bonds(&mut self, library: &CcdLibrary) -> BondResolutionReport {
         self.resolve_ccd_bonds_with(library, &BondResolveOptions::default())
     }
@@ -693,16 +708,19 @@ impl Structure {
         library: &CcdLibrary,
         options: &BondResolveOptions,
     ) -> BondResolutionReport {
+        use crate::crystal::SymmetryCode;
+
         let mut report = BondResolutionReport::default();
 
-        // 1. Initialize deduplication map over canonical `(min(a, b), max(a, b))` pairs.
+        // 1. Initialize deduplication map over `(a, b, sym_b)` (canonicalizing `a <= b` for
+        //    intra-ASU bonds where `sym_b == 1_555`).
         if options.replace_existing {
             self.bonds.clear();
         }
-        let mut seen: HashMap<(AtomIdx, AtomIdx), usize> =
+        let mut seen: HashMap<(AtomIdx, AtomIdx, SymmetryCode), usize> =
             HashMap::with_capacity(self.atoms.len() + self.bonds.len());
         for (idx, bond) in self.bonds.iter().enumerate() {
-            let key = canonical_pair(bond.a, bond.b);
+            let key = bond_key(bond.a, bond.b, bond.sym_b);
             seen.insert(key, idx);
         }
 
@@ -782,15 +800,15 @@ impl Structure {
                         if alt_a.is_some() && alt_b.is_some() && alt_a != alt_b {
                             continue;
                         }
-                        let key = canonical_pair(idx_a, idx_b);
+                        let key = bond_key(idx_a, idx_b, SymmetryCode::IDENTITY);
                         if !seen.contains_key(&key) {
                             seen.insert(key, self.bonds.len());
-                            self.bonds.push(Bond {
-                                a: key.0,
-                                b: key.1,
-                                order: template_bond.order,
-                                origin: BondOrigin::CcdTemplate,
-                            });
+                            self.bonds.push(Bond::new(
+                                key.0,
+                                key.1,
+                                template_bond.order,
+                                BondOrigin::CcdTemplate,
+                            ));
                             report.ccd_bonds_added += 1;
                         }
                     }
@@ -798,31 +816,50 @@ impl Structure {
             }
         }
 
-        // 4. Merge covalent intra-ASU deposited connections (`_struct_conn`, `CONECT`, `LINK`,
-        //    `SSBOND`), deduplicating against CCD template bonds.
+        // 4. Merge covalent deposited connections (`_struct_conn`, `CONECT`, `LINK`, `SSBOND`),
+        //    deduplicating against CCD template bonds.
         if options.include_explicit_connections {
             for conn in &self.deposited_connections {
-                if !conn.kind.is_covalent()
-                    || !conn.sym_a.is_identity()
-                    || !conn.sym_b.is_identity()
-                    || conn.a == conn.b
-                {
+                if !conn.kind.is_covalent() {
                     continue;
                 }
-                let key = canonical_pair(conn.a, conn.b);
+                let (a, b, sym_b) = if conn.sym_a.is_identity() && conn.sym_b.is_identity() {
+                    if conn.a == conn.b {
+                        continue;
+                    }
+                    (conn.a, conn.b, SymmetryCode::IDENTITY)
+                } else if options.include_cross_symmetry_connections {
+                    if conn.sym_a.is_identity() {
+                        (conn.a, conn.b, conn.sym_b)
+                    } else if conn.sym_b.is_identity() {
+                        // Flip so `a` is in `1_555` and `b` carries the non-identity symmetry code.
+                        (conn.b, conn.a, conn.sym_a)
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                };
+
+                let key = bond_key(a, b, sym_b);
                 if let Some(&bond_idx) = seen.get(&key) {
                     if let Some(explicit_order) = conn.order {
                         self.bonds[bond_idx].order = explicit_order;
                     }
                 } else {
                     seen.insert(key, self.bonds.len());
-                    self.bonds.push(Bond {
-                        a: key.0,
-                        b: key.1,
-                        order: conn.order.unwrap_or(BondOrder::Single),
-                        origin: BondOrigin::Explicit,
-                    });
-                    report.explicit_bonds_added += 1;
+                    self.bonds.push(Bond::periodic(
+                        key.0,
+                        key.1,
+                        key.2,
+                        conn.order.unwrap_or(BondOrder::Single),
+                        BondOrigin::Explicit,
+                    ));
+                    if key.2.is_identity() {
+                        report.explicit_bonds_added += 1;
+                    } else {
+                        report.cross_symmetry_bonds_added += 1;
+                    }
                 }
             }
         }
@@ -831,10 +868,15 @@ impl Structure {
     }
 }
 
-/// Canonical ordered atom pair `(min(a, b), max(a, b))` for undirected bond deduplication.
+/// Canonical bond deduplication key: sorts `(a, b)` for intra-ASU edges (`sym_b == 1_555`) and
+/// preserves direction `(a, b, sym_b)` for periodic cross-symmetry edges.
 #[inline]
-fn canonical_pair(a: AtomIdx, b: AtomIdx) -> (AtomIdx, AtomIdx) {
-    if a <= b { (a, b) } else { (b, a) }
+fn bond_key(
+    a: AtomIdx,
+    b: AtomIdx,
+    sym_b: crate::crystal::SymmetryCode,
+) -> (AtomIdx, AtomIdx, crate::crystal::SymmetryCode) {
+    if sym_b.is_identity() && a > b { (b, a, sym_b) } else { (a, b, sym_b) }
 }
 
 #[cfg(test)]

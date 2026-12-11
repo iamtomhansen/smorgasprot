@@ -1,43 +1,60 @@
 //! Crystallographic unit cells, space-group symmetry algebra, and biological assemblies.
 //!
 //! ## Summary
-//! Defines the foundational mathematical types for crystallographic structures: [`UnitCell`]
-//! (with orthogonalization/fractionalization matrices), exact rational [`SymOp`]s, PDB
-//! [`SymmetryCode`]s (e.g. `1_555`, `3_655`), [`SpaceGroup`], [`CrystalInfo`], and biological
-//! assembly metadata ([`AssemblyDef`], [`AssemblyGen`], [`StructOper`]).
+//! Provides the full crystallographic engine across three submodules:
+//! - [`symop`]: exact rational [`SymOp`] algebra (`rot: [[i8; 3]; 3]` + `trans_twelfths: [i8; 3]`),
+//!   crystallographic triplet parsing/formatting, Cartesian `DMat4` conversion, and PDB/mmCIF
+//!   [`SymmetryCode`]s (`1_555`, `3_655`).
+//! - [`space_group`]: generative Hall symbol parser ([`parse_hall_symbol`]) plus a compact table
+//!   covering all 230 International Tables space groups and common Hermann–Mauguin / PDB settings
+//!   ([`SpaceGroup`], [`SpaceGroupEntry`], [`CrystalSystem`]).
+//! - [`expand`]: special-position detection ([`detect_special_positions`]), biological assembly
+//!   reconstruction ([`expand_assembly`] / [`expand_assembly_with`]), unit-cell expansion
+//!   ([`expand_unit_cell`] / [`expand_unit_cell_with`]), and an opt-in read-only view of
+//!   cross-symmetry bond/connection partners ([`symmetry_partners`], [`SymmetryPartner`]).
 //!
 //! ## Considerations
 //! - **Exact rational symmetry operators**: Storing rotations as integer `i8` 3 × 3 matrices and
 //!   translations in twelfths (`[i8; 3] / 12`) handles all crystallographic 2-, 3-, 4-, and 6-fold
-//!   screw/glide translations (1/2, 1/3, 1/4, 1/6, 2/3, 3/4, 5/6) with zero floating-point drift
-//!   under operator composition.
-//! - **Special positions**: Atoms lying on crystallographic rotation axes (such as the Zn²⁺ ions
-//!   in `examples/1TRZ.cif` on the 3-fold axis of `H 3` with `occupancy = 0.33`) must be
-//!   collapsed by site symmetry during expansion rather than duplicated as clashing atoms, while
-//!   partially occupied asymmetric ligands straddling an axis must be flagged as symmetry-related
-//!   disorder.
+//!   screw/glide translations (`1/2`, `1/3`, `1/4`, `1/6`, `2/3`, `3/4`, `5/6`) with zero
+//!   floating-point drift under composition and inversion.
+//! - **Generative space groups**: Hall notation generates the exact closed group of operators
+//!   algorithmically in ~200 lines of code, keeping the crate free of multi-megabyte hardcoded
+//!   matrix tables while supporting both Hermann–Mauguin and arbitrary Hall settings.
+//! - **No dummy atoms in `Structure::atoms`**: Symmetry-crossing covalent bonds live directly on
+//!   [`crate::model::Bond::sym_b`] (keeping ASU stoichiometry lossless), rewrite into concrete
+//!   real-atom bonds on expansion, and can be inspected in ASU-only mode via [`symmetry_partners`].
 //!
 //! ## References
 //! - Hahn, T. (Ed.) (2005). International Tables for Crystallography, Volume A: Space-Group
 //!   Symmetry. https://doi.org/10.1107/97809553602060000100
+//! - Hall, S. R. (1981). Space-group notation with an explicit origin. *Acta Cryst.* A37, 517–525.
+//!   https://doi.org/10.1107/S0567739481001228
 //! - Wojdyr, M. (2022). GEMMI: A library for structural biology.
 //!   https://doi.org/10.21105/joss.04200
 //!
 //! ## TODO
-//! - Split into `crystal/` submodules as the crystallographic engine grows (space-group table,
-//!   exact symmetry algebra, special positions, assembly expansion, periodic neighbor search).
-//! - Populate the complete 230 space-group / ~530 Hermann–Mauguin & Hall setting table.
-//! - Implement `SymOp::compose`, `SymOp::apply`, and fractional/Cartesian conversion helpers.
-//! - Implement special-position detection (`detect_special_positions`) and multiplicity calculation.
-//! - Implement `expand_unit_cell`, `expand_assembly` (with `_pdbx_struct_assembly_gen` operator
-//!   expression parser and cross-symmetry `DepositedConnection` rewriting), and periodic
-//!   `NeighborSearch`.
+//! - Add periodic/symmetry-aware spatial `NeighborSearch` for crystal contact analysis.
+
+pub mod expand;
+pub mod space_group;
+pub mod symop;
 
 use glam::{DMat3, DMat4, DVec3};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AtomIdx, ChainName, Structure};
+use crate::model::{AtomIdx, ChainName};
+
+pub use expand::{
+    DEFAULT_SPECIAL_POSITION_TOLERANCE_A, ExpandOptions, SymmetryPartner, detect_special_positions,
+    expand_assembly, expand_assembly_with, expand_unit_cell, expand_unit_cell_with,
+    parse_oper_expression, symmetry_partners,
+};
+pub use space_group::{
+    CrystalSystem, SPACE_GROUP_TABLE, SpaceGroup, SpaceGroupEntry, parse_hall_symbol,
+};
+pub use symop::{SymOp, SymmetryCode};
 
 /// Crystallographic unit cell parameters in Ångströms and degrees.
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -92,98 +109,21 @@ impl UnitCell {
     pub fn cart_to_frac_matrix(&self) -> DMat3 {
         self.frac_to_cart_matrix().inverse()
     }
-}
 
-/// Exact rational crystallographic symmetry operation in fractional coordinates:
-/// `x' = rot * x + trans_twelfths / 12`.
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SymOp {
-    /// Integer 3×3 rotation matrix (row-major).
-    pub rot: [[i8; 3]; 3],
-    /// Fractional translation vector in units of 1/12.
-    pub trans_twelfths: [i8; 3],
-}
-
-impl SymOp {
-    /// The identity symmetry operation `(x, y, z)`.
-    pub const IDENTITY: Self = Self {
-        rot: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-        trans_twelfths: [0, 0, 0],
-    };
-}
-
-/// PDB/mmCIF crystallographic symmetry partner code (`n_ijk`, e.g. `1_555` = identity).
-///
-/// `op_index` is 1-based into the space group's symmetry-operator list; `cell_shift` is
-/// `[i - 5, j - 5, k - 5]` in unit-cell translations.
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SymmetryCode {
-    /// 1-based symmetry operator index (`1` = identity).
-    pub op_index: u16,
-    /// Unit-cell lattice shift `(Δa, Δb, Δc)` relative to `555`.
-    pub cell_shift: [i8; 3],
-}
-
-impl SymmetryCode {
-    /// Identity symmetry code (`1_555`: operator 1, zero lattice shift).
-    pub const IDENTITY: Self = Self { op_index: 1, cell_shift: [0, 0, 0] };
-
-    /// Returns true if this code is the ASU identity (`1_555`).
+    /// Converts Cartesian coordinates `cart` (Å) into fractional coordinates.
     #[inline]
-    pub const fn is_identity(self) -> bool {
-        self.op_index == 1
-            && self.cell_shift[0] == 0
-            && self.cell_shift[1] == 0
-            && self.cell_shift[2] == 0
+    pub fn to_fractional(&self, cart: DVec3) -> DVec3 {
+        self.cart_to_frac_matrix() * cart
     }
 
-    /// Parses a PDB/mmCIF symmetry partner string (`"1_555"`, `"3_655"`, `"12_456"`, or compact
-    /// PDB `"1555"`, `"2655"`). Returns `None` if malformed.
-    pub fn parse(s: &str) -> Option<Self> {
-        let s = s.trim();
-        let (op_str, shift_str) = if let Some((op, shift)) = s.split_once('_') {
-            (op, shift)
-        } else if s.len() >= 4 {
-            (&s[..s.len() - 3], &s[s.len() - 3..])
-        } else {
-            return None;
-        };
-
-        if shift_str.len() != 3 {
-            return None;
-        }
-        let op_index: u16 = op_str.parse().ok()?;
-        if op_index == 0 {
-            return None;
-        }
-        let bytes = shift_str.as_bytes();
-        let digit = |b: u8| b.is_ascii_digit().then(|| (b - b'0') as i8 - 5);
-        let cell_shift = [digit(bytes[0])?, digit(bytes[1])?, digit(bytes[2])?];
-        Some(Self { op_index, cell_shift })
+    /// Converts fractional coordinates `frac` into Cartesian coordinates (Å).
+    #[inline]
+    pub fn to_cartesian(&self, frac: DVec3) -> DVec3 {
+        self.frac_to_cart_matrix() * frac
     }
 }
 
-impl Default for SymmetryCode {
-    fn default() -> Self {
-        Self::IDENTITY
-    }
-}
-
-/// Space group metadata (placeholder for the full 230-group / ~530-setting table).
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpaceGroup {
-    /// Hermann–Mauguin symbol as deposited (e.g. `"H 3"`, `"P 21 21 21"`).
-    pub hm_symbol: String,
-    /// International Tables space-group number (`1..=230`), if resolved.
-    pub it_number: Option<u16>,
-    /// Hall symbol, if resolved.
-    pub hall_symbol: Option<String>,
-}
-
-/// Crystallographic metadata attached to a [`Structure`].
+/// Crystallographic metadata attached to a [`crate::model::Structure`].
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrystalInfo {
@@ -239,26 +179,6 @@ pub struct SpecialPosition {
     pub is_collapsed: bool,
 }
 
-/// Placeholder: expands the asymmetric unit of `structure` into a full unit cell, collapsing
-/// special-position atoms and rewriting cross-symmetry connections.
-pub fn expand_unit_cell(_structure: &Structure) -> crate::error::Result<Structure> {
-    Err(crate::error::StructureError::Unsupported {
-        feature: "unit cell expansion and special-position resolution are planned for Phase 3"
-            .to_owned(),
-    })
-}
-
-/// Placeholder: reconstructs the biological assembly identified by `assembly_id`.
-pub fn expand_assembly(
-    _structure: &Structure,
-    _assembly_id: &str,
-) -> crate::error::Result<Structure> {
-    Err(crate::error::StructureError::Unsupported {
-        feature: "biological assembly expansion and cross-symmetry bond rewriting are planned for Phase 3"
-            .to_owned(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,30 +187,8 @@ mod tests {
     fn unit_cell_orth_round_trip() {
         // Hexagonal H 3 cell (1TRZ).
         let uc = UnitCell::new(80.638, 80.638, 37.782, 90.0, 90.0, 120.0);
-        let f2c = uc.frac_to_cart_matrix();
-        let c2f = uc.cart_to_frac_matrix();
         let frac = DVec3::new(0.25, 0.5, 0.125);
-        let round_trip = c2f * (f2c * frac);
+        let round_trip = uc.to_fractional(uc.to_cartesian(frac));
         assert!((round_trip - frac).length() < 1e-12);
-    }
-
-    #[test]
-    fn parses_mmcif_and_pdb_symmetry_codes() {
-        assert_eq!(SymmetryCode::parse("1_555"), Some(SymmetryCode::IDENTITY));
-        assert_eq!(SymmetryCode::parse("1555"), Some(SymmetryCode::IDENTITY));
-        assert_eq!(
-            SymmetryCode::parse("3_654"),
-            Some(SymmetryCode { op_index: 3, cell_shift: [1, 0, -1] })
-        );
-        assert_eq!(
-            SymmetryCode::parse("12_456"),
-            Some(SymmetryCode { op_index: 12, cell_shift: [-1, 0, 1] })
-        );
-        assert_eq!(
-            SymmetryCode::parse("2655"),
-            Some(SymmetryCode { op_index: 2, cell_shift: [1, 0, 0] })
-        );
-        assert_eq!(SymmetryCode::parse("0_555"), None);
-        assert_eq!(SymmetryCode::parse("bad"), None);
     }
 }

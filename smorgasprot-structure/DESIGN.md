@@ -219,7 +219,11 @@ smorgasprot-structure/
     ├── element.rs          # Native 1-byte IUPAC Element enum (Z = 1..=118 + Unknown)
     ├── error.rs            # Structured StructureError, DocSpan, Strictness, ParseDiagnostic
     ├── model.rs            # Canonical internal model (Structure, Frame, Chain, Residue, Atom, Bond)
-    ├── crystal.rs          # UnitCell, SpaceGroup, SymOp, SymmetryCode, assemblies, symmetry engine
+    ├── crystal.rs          # UnitCell, CrystalInfo, AssemblyDef, and symmetry engine facade
+    │   └── crystal/
+    │       ├── symop.rs        # Exact rational SymOp algebra, triplet parser/formatter, SymmetryCode
+    │       ├── space_group.rs  # Generative Hall parser + all 230 IT space groups (H-M & Hall)
+    │       └── expand.rs       # Special positions, assembly/unit-cell expansion, symmetry_partners
     ├── edit.rs             # Opinion-free geometric & topological structural mutations
     ├── ccd.rs              # (feature = "ccd") ChemComp, CcdLibrary, CcdBlocks, intra-CCD bond resolution
     │   └── ccd/
