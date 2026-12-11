@@ -3365,10 +3365,21 @@ dependencies = [
  "chematic",
  "flate2",
  "glam",
- "pdbtbx",
  "rayon",
  "serde",
  "serde_json",
+ "smorgasprot-structure",
+]
+
+[[package]]
+name = "smorgasprot-structure"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "glam",
+ "pdbtbx",
+ "rayon",
+ "serde",
 ]
 
 [[package]]

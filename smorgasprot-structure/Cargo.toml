@@ -1,0 +1,30 @@
+[package]
+name = "smorgasprot-structure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Opinion-free, high-performance macromolecular & chemical structure I/O, data model, and crystallography"
+
+[features]
+default = ["serde", "ccd", "rayon", "pdbtbx-backend"]
+# Serialize / Deserialize support for structural types.
+serde = ["dep:serde", "glam/serde"]
+# wwPDB Chemical Component Dictionary data structures (and native-only packs, planned).
+ccd = []
+# Parallel parsing and crystallographic operations on native targets (no-op on wasm32).
+rayon = ["dep:rayon"]
+# Temporary PDB/mmCIF parser backend during migration; removed once native parsers land.
+pdbtbx-backend = ["dep:pdbtbx"]
+
+[dependencies]
+glam.workspace = true
+flate2 = "1.1"
+serde = { workspace = true, optional = true }
+pdbtbx = { workspace = true, optional = true }
+
+# Browsers lack threads without extra COOP/COEP hosting setup, so `rayon` is native-only even
+# when the `rayon` feature is enabled by default.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { workspace = true, optional = true }

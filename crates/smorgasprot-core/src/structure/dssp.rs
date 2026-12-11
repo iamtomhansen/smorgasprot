@@ -27,12 +27,11 @@
 //! - Fully port DSSP 4.6 including PPII, turns, bends, etc.
 
 use std::collections::VecDeque;
-use std::ops::Range;
 
 use glam::Vec3;
+use smorgasprot_structure::{DepositedSecStruct, DepositedSecStructKind, HelixClass};
 
 use crate::geometry::SpatialGrid3D;
-use crate::structure::ingest::StructureFormat;
 use crate::structure::{HelixType, ResidueIdx, SecStruct, Structure};
 
 crate::param_group! {
@@ -70,17 +69,17 @@ crate::param_choice! {
     }
 }
 
-/// Assigns [`SecStruct`] to all polypeptide residues; `source` is the structure file's decoded
-/// text, read by the `FromFile*` modes.
+/// Assigns [`SecStruct`] to all polypeptide residues; `deposited` carries the file's secondary
+/// structure spans parsed by `smorgasprot-structure`, used by the `FromFile*` modes.
 pub fn assign_secondary_structure(
     structure: &mut Structure,
-    source: Option<(&str, StructureFormat)>,
+    deposited: Option<&[DepositedSecStruct]>,
     mode: SecStructMode,
 ) {
     let from_file = match mode {
         SecStructMode::ComputeDssp => None,
         SecStructMode::FromFile | SecStructMode::FromFileOrComputeDssp => {
-            source.and_then(|(text, format)| file_secondary_structure(structure, text, format))
+            deposited.and_then(|spans| file_secondary_structure(structure, spans))
         }
     };
 
@@ -97,186 +96,39 @@ pub fn assign_secondary_structure(
 
 // --- File records -------------------------------------------------------------------------------
 
-/// A secondary structure element declared by a file record, over an inclusive author-numbered
-/// residue range.
-struct Span {
-    chain_id: String,
-    first: i32,
-    last: i32,
-    sec_struct: SecStruct,
-}
-
-impl Span {
-    fn new(chain_id: &str, start: i32, end: i32, sec_struct: SecStruct) -> Self {
-        Self {
-            chain_id: chain_id.to_string(),
-            first: start.min(end),
-            last: start.max(end),
-            sec_struct,
-        }
-    }
-}
-
-/// Per-residue secondary structure from the file's records, or `None` if no record matches a
+/// Per-residue secondary structure from deposited file records, or `None` if no record matches a
 /// polypeptide residue.
 fn file_secondary_structure(
     structure: &Structure,
-    text: &str,
-    format: StructureFormat,
+    spans: &[DepositedSecStruct],
 ) -> Option<Vec<SecStruct>> {
-    let spans = match format {
-        StructureFormat::Mmcif => parse_mmcif_spans(text),
-        StructureFormat::Pdb => parse_pdb_spans(text),
-    };
-
     let mut assigned = vec![SecStruct::Loop; structure.residues.len()];
     let mut any_matched = false;
-    for span in &spans {
+    for span in spans {
+        let sec_struct = match span.kind {
+            DepositedSecStructKind::Sheet => SecStruct::Sheet,
+            DepositedSecStructKind::Turn | DepositedSecStructKind::Bend => SecStruct::Loop,
+            DepositedSecStructKind::Helix(HelixClass::Alpha) => SecStruct::Helix(HelixType::Alpha),
+            DepositedSecStructKind::Helix(HelixClass::ThreeTen) => {
+                SecStruct::Helix(HelixType::ThreeTen)
+            }
+            DepositedSecStructKind::Helix(HelixClass::Pi) => SecStruct::Helix(HelixType::Pi),
+            DepositedSecStructKind::Helix(
+                HelixClass::LeftHandedAlpha | HelixClass::PolyProline | HelixClass::Other,
+            ) => SecStruct::Helix(HelixType::Unknown),
+        };
         for (ss, res) in assigned.iter_mut().zip(&structure.residues) {
             if res.kind.is_polypeptide()
-                && structure.chain(res.chain_idx).chain_id.as_str() == span.chain_id
-                && (span.first..=span.last).contains(&res.seq_num)
+                && structure.chain(res.chain_idx).chain_id == span.chain_id
+                && (span.start_seq..=span.end_seq).contains(&res.seq_num)
             {
-                *ss = span.sec_struct;
+                *ss = sec_struct;
                 any_matched = true;
             }
         }
     }
 
     any_matched.then_some(assigned)
-}
-
-/// Reads `_struct_conf` and `_struct_sheet_range` loops.
-fn parse_mmcif_spans(text: &str) -> Vec<Span> {
-    let mut spans = Vec::new();
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.trim() != "loop_" {
-            continue;
-        }
-
-        let mut headers = Vec::new();
-        while let Some(header) = lines.next_if(|l| l.trim_start().starts_with('_')) {
-            headers.push(header.trim());
-        }
-
-        let is_sheet = headers.iter().any(|h| h.starts_with("_struct_sheet_range."));
-        let prefix = if is_sheet {
-            "_struct_sheet_range."
-        } else if headers.iter().any(|h| h.starts_with("_struct_conf.")) {
-            "_struct_conf."
-        } else {
-            continue;
-        };
-        let column = |name: &str| headers.iter().position(|h| h.strip_prefix(prefix) == Some(name));
-
-        let (Some(chain_col), Some(beg_col), Some(end_col)) = (
-            column("beg_auth_asym_id").or_else(|| column("beg_label_asym_id")),
-            column("beg_auth_seq_id").or_else(|| column("beg_label_seq_id")),
-            column("end_auth_seq_id").or_else(|| column("end_label_seq_id")),
-        ) else {
-            continue;
-        };
-        let type_col = column("conf_type_id");
-
-        while let Some(row) = lines.next_if(|l| {
-            let l = l.trim();
-            !(l.is_empty() || l.starts_with('#') || l.starts_with('_') || l.starts_with("loop_"))
-        }) {
-            let tokens = tokenize_cif_row(row.trim());
-            let sec_struct = if is_sheet {
-                Some(SecStruct::Sheet)
-            } else {
-                type_col.and_then(|col| tokens.get(col)).and_then(|t| parse_mmcif_conf_type(t))
-            };
-
-            if let (Some(sec_struct), Some(chain), Some(Ok(start)), Some(Ok(end))) = (
-                sec_struct,
-                tokens.get(chain_col),
-                tokens.get(beg_col).map(|t| t.parse::<i32>()),
-                tokens.get(end_col).map(|t| t.parse::<i32>()),
-            ) {
-                spans.push(Span::new(chain, start, end, sec_struct));
-            }
-        }
-    }
-    spans
-}
-
-/// Splits one mmCIF loop row into whitespace-separated, optionally quoted tokens.
-fn tokenize_cif_row(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b'\'' || bytes[i] == b'"' {
-            let quote = bytes[i];
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            out.push(&line[start..i]);
-            if i < bytes.len() {
-                i += 1;
-            }
-        } else {
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            out.push(&line[start..i]);
-        }
-    }
-    out
-}
-
-/// Interprets an mmCIF `_struct_conf.conf_type_id`.
-fn parse_mmcif_conf_type(value: &str) -> Option<SecStruct> {
-    let value = value.to_ascii_uppercase();
-    let helix_type = match value.as_str() {
-        "HELX_RH_AL_P" => HelixType::Alpha,
-        "HELX_RH_3T_P" => HelixType::ThreeTen,
-        "HELX_RH_PI_P" => HelixType::Pi,
-        "STRN" => return Some(SecStruct::Sheet),
-        _ if value.starts_with("HELX") && value.ends_with("_P") => HelixType::Unknown,
-        _ => return None,
-    };
-    Some(SecStruct::Helix(helix_type))
-}
-
-/// Reads `HELIX` and `SHEET` records (fixed-column PDB format).
-fn parse_pdb_spans(text: &str) -> Vec<Span> {
-    text.lines()
-        .filter_map(|line| {
-            let field = |cols: Range<usize>| line.get(cols).map(str::trim);
-            let (chain, start, end, sec_struct) = if line.starts_with("HELIX ") {
-                let helix_type = field(38..40).map_or(HelixType::Unknown, parse_pdb_helix_class);
-                (field(19..20)?, field(21..25)?, field(33..37)?, SecStruct::Helix(helix_type))
-            } else if line.starts_with("SHEET ") {
-                (field(21..22)?, field(22..26)?, field(33..37)?, SecStruct::Sheet)
-            } else {
-                return None;
-            };
-            Some(Span::new(chain, start.parse().ok()?, end.parse().ok()?, sec_struct))
-        })
-        .collect()
-}
-
-/// Maps a PDB `HELIX` class (columns 39–40) to a [`HelixType`].
-fn parse_pdb_helix_class(class: &str) -> HelixType {
-    match class.parse::<u8>() {
-        Ok(1) => HelixType::Alpha,
-        Ok(3) => HelixType::Pi,
-        Ok(5) => HelixType::ThreeTen,
-        _ => HelixType::Unknown,
-    }
 }
 
 // --- DSSP ---------------------------------------------------------------------------------------

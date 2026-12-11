@@ -1,8 +1,7 @@
 //! Amino acid definitions, physicochemical properties, and PDB/mmCIF residue classification.
 //! 
 //! ## Summary
-//! [`pdbtbx::Element`] provides most of the data, while this module provides convenience methods
-//! and high-level classifications.
+//! Dedicated 
 //! 
 //! ## Considerations
 //! Bondi VDW radii and Kyte-Doolittle hydropahty are de facto standards, but others exist.
@@ -17,8 +16,8 @@
 //! - These are extensive, flat structs. There's probably a clever way to generate them from a
 //!   mmCIF dictionary or something.
 
-use pdbtbx::Element;
 use serde::{Deserialize, Serialize};
+use smorgasprot_structure::Element;
 use std::str::FromStr;
 
 /// If for some reason the van der Waals radius is not defined, use this fallback value.
@@ -92,12 +91,12 @@ impl ElementExt for Element {
 
     #[inline]
     fn vdw_radius_a(self) -> f32 {
-        self.atomic_radius().van_der_waals.unwrap_or(FALLBACK_VDW_RADIUS_A) as f32
+        crate::chemistry::radius::alvarez_vdw_radius_a(self).unwrap_or(FALLBACK_VDW_RADIUS_A as f32)
     }
 
     #[inline]
     fn covalent_radius_a(self) -> f32 {
-        self.atomic_radius().covalent_single as f32
+        crate::chemistry::radius::pyykko_covalent_single_a(self).unwrap_or(0.75)
     }
 }
 

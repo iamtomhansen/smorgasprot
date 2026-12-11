@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/smorgasprot-core",
     "crates/smorgasprot-app",
+    "smorgasprot-structure",
 ]
 default-members = [
     "crates/smorgasprot-app",
@@ -21,10 +22,14 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 pdbtbx = { version = "0.12", default-features = false, features = ["compression", "rayon", "serde"] }
 smorgasprot-core = { path = "crates/smorgasprot-core" }
+smorgasprot-structure = { path = "smorgasprot-structure" }
 rayon = "1.10"
 chematic = { version = "1.2.13", features = ["mol", "perception", "chem"] }
 
 [profile.dev.package.smorgasprot-core]
+opt-level = 2
+
+[profile.dev.package.smorgasprot-structure]
 opt-level = 2
 
 # Browser build for GitHub Pages; analysis runs single-threaded there, so favor speed over size.

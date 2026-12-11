@@ -11,7 +11,7 @@ description = "Core geometry, SASA, 2D tangent-plane relaxation, and sidechain p
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-pdbtbx.workspace = true
+smorgasprot-structure.workspace = true
 flate2 = "1.1"
 chematic = { workspace = true }
 

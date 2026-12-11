@@ -11,8 +11,7 @@
 //! ## Considerations
 //! - **Distinguishing from salt bridges**: A true covalent amide `C–N` bond is ~1.33 Å
 //!   (typically 1.15–1.65 Å), whereas `LYS NZ`···`ASP CG`/`GLU CD` in a salt bridge is ≥ 3.2 Å.
-//! - **Explicit annotations**: Once `pdbtbx` supports `CONECT` / `struct_conn` (`covale`)
-//!   records, explicit crosslink annotations should take precedence over geometric perception.
+//! - **Explicit annotations**: Detect isopeptides via chematic perception and classification
 //! - **Planarity**: Optional validation that the carbonyl carbon (`C`/`CG`/`CD`) and `NZ`/`N`
 //!   environment is trigonal planar ($sp^2$).
 //!

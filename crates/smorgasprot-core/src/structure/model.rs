@@ -16,23 +16,8 @@
 use crate::chemistry::amino_acids::ResidueKind;
 use crate::chemistry::ccd::ComponentId;
 use glam::Vec3;
-pub use pdbtbx::Element;
 use serde::{Deserialize, Serialize};
-
-/// Dense index into `Structure::atoms`.
-#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[serde(transparent)]
-pub struct AtomIdx(pub u32);
-
-/// Dense index into `Structure::residues`.
-#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[serde(transparent)]
-pub struct ResidueIdx(pub u32);
-
-/// Dense index into `Structure::chains`.
-#[derive(Serialize, Deserialize, Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[serde(transparent)]
-pub struct ChainIdx(pub u32);
+pub use smorgasprot_structure::{AtomIdx, BondOrder, ChainIdx, ChainName, Element, ResidueIdx};
 
 /// Secondary structure classification for residue labels and rendering. For now, only helices
 /// are polymorphic.
@@ -74,74 +59,6 @@ pub enum HelixType {
     Pi,
     /// Helix of unspecified or unsupported type (e.g. left-handed α, or a file's generic `HELX_P`).
     Unknown,
-}
-
-/// Strongly typed PDB/mmCIF chain identifier (e.g. "A", "B", "H", "L").
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-#[serde(transparent)]
-pub struct ChainName(pub String);
-
-impl ChainName {
-    #[inline]
-    pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
-    }
-
-    #[inline]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::ops::Deref for ChainName {
-    type Target = str;
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for ChainName {
-    #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
-impl From<&str> for ChainName {
-    #[inline]
-    fn from(s: &str) -> Self {
-        Self(s.to_string())
-    }
-}
-
-impl From<String> for ChainName {
-    #[inline]
-    fn from(s: String) -> Self {
-        Self(s)
-    }
-}
-
-impl PartialEq<str> for ChainName {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.0 == other
-    }
-}
-
-impl PartialEq<&str> for ChainName {
-    #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.0 == *other
-    }
-}
-
-/// Lets `HashMap<ChainName, _>` be queried by `&str`.
-impl std::borrow::Borrow<str> for ChainName {
-    #[inline]
-    fn borrow(&self) -> &str {
-        &self.0
-    }
 }
 
 /// Full 3D structure containing all loaded protein chains, residues, and atoms. This is the main
@@ -260,20 +177,6 @@ pub enum BondKind {
     Disulfide,
     /// Any other covalently bonded pair (glycan linkages, ligand attachment, modified-residues, etc.).
     Other,
-}
-
-/// Covalent bond multiplicity / aromaticity (ready for future bond-order & ring perception).
-#[derive(Serialize, Deserialize, Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum BondOrder {
-    /// Single bond (σ).
-    #[default]
-    Single,
-    /// Double bond (σ + π).
-    Double,
-    /// Triple bond (σ + 2π).
-    Triple,
-    /// Aromatic bond (delocalized π).
-    Aromatic,
 }
 
 /// A single covalent bond between two heavy atoms.

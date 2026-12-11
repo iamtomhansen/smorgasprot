@@ -10,9 +10,6 @@
 //! Geometric perception is a more general approach, with per-bond-type modules (h_bonds, ss_bonds,
 //! etc.) that can be made surprisingly robust with a few heuristics. Atom mobility and refinement
 //! noise are accounted for through parametrized B-factor scaling of tolerances.
-//!
-//! ## TODO
-//! - Submit a PR to `pdbtbx` adding full legacy bond parsing (e.g. CONECT records)
 
 use std::collections::HashSet;
 

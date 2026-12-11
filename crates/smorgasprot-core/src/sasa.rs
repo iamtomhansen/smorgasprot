@@ -9,7 +9,7 @@
 //! ## Considerations
 //! - **Quadrature**: Uses González (2010) golden-angle Fibonacci sphere test points (72 points ≈ 1%
 //!   area error, deterministic).
-//! - **Heavy-atom representation**: vdW radii from `pdbtbx` (`vdw_radius_a`) plus `probe_radius_a`
+//! - **Heavy-atom representation**: vdW radii from plus `probe_radius_a`
 //! - **Near-interface shortcut**: Atoms that are too far from the interface to possibly be
 //!   occluded by the opposite partner skip the expensive sphere quadrature (`buried_sasa_a2 = 0.0`).
 //! - `buried_sasa_a2` is computed from `free_sasa_a2 - complex_sasa_a2`, but cached as an attribute
