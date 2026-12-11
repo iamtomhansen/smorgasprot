@@ -21,6 +21,7 @@ pub mod element;
 pub mod error;
 pub mod io;
 pub mod model;
+pub mod view;
 
 #[cfg(feature = "ccd")]
 pub use ccd::{
@@ -49,3 +50,4 @@ pub use model::{
     EntityKind, EntityRecord, Frame, FrameIdx, HelixClass, PolymerLinkOptions, Residue, ResidueIdx,
     Structure,
 };
+pub use view::StructureView;
