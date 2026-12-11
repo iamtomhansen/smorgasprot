@@ -248,7 +248,7 @@ smorgasprot-structure/
    `Residue`, `Atom`, `Bond`) from cross-format deposited metadata (`DepositedConnection`,
    `DepositedSecStruct`, `EntityRecord`) while keeping format-specific schemas inside `io/mmcif/`
    and `io/pdb/`.
-3. **`CcdPack` evolution:** Batch offset-sorted reads (`get_many`), POSIX atomic rename ordering,
-   thread-safe temp filenames, optional `compact()`, and `StructureError` integration.
+3. **`CcdPack` provenance recovery:** Optionally mirror `# key\tvalue` provenance headers in member
+   0's RFC 1952 `FCOMMENT` so `rebuild_index` preserves provenance alongside entries.
 4. **Anisotropic displacement side-table layout:** `Option<Vec<[f32; 6]>>` (dense when present) vs.
    sorted `Vec<(AtomIdx, [f32; 6])>` (sparse when only a subset of atoms has `ANISOU`).

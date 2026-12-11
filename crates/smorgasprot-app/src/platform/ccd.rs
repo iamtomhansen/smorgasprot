@@ -54,7 +54,11 @@ pub fn read_response(id: &ComponentId, response: ehttp::Result<ehttp::Response>)
     match response.status {
         404 => Ok(Download::Absent),
         200..=299 => {
-            let block = CcdBlocks::new(id.as_str(), &response.bytes[..])?.next().transpose()?;
+            let block = CcdBlocks::new(id.as_str(), &response.bytes[..])
+                .map_err(|e| e.to_string())?
+                .next()
+                .transpose()
+                .map_err(|e| e.to_string())?;
             match block {
                 Some((found, text)) if found == *id => Ok(Download::Found(text)),
                 _ => Err(format!("RCSB's file for {id} isn't a CCD definition of {id}")),

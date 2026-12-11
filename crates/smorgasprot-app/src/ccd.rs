@@ -117,16 +117,55 @@ impl CcdStore {
             return;
         }
 
-        // 2. The newest local definition of each.
+        // 2. Partition missing IDs by newest local source, then batch-read each pack once.
         #[cfg(not(target_arch = "wasm32"))]
         self.sync_packs(params, console);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut from_downloads = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut from_dictionary = Vec::new();
         let mut unresolved = Vec::new();
         for id in missing {
-            match self.find(&id, console) {
-                Some(block) => {
-                    let _ = ds.components.add_bytes(id.as_str(), block.as_bytes());
+            match self.best_source(&id) {
+                Some(Source::Bundled) => {
+                    if let Some(block) = self.bundled.block_text(&id) {
+                        ds.components.add_block(id, block);
+                    }
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Source::Downloads) => from_downloads.push(id),
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Source::Dictionary) => from_dictionary.push(id),
                 None => unresolved.push(id),
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(packs) = &self.packs {
+            for (ids, pack) in [
+                (&from_downloads, packs.downloads.as_ref()),
+                (&from_dictionary, packs.dictionary.as_ref()),
+            ] {
+                if ids.is_empty() {
+                    continue;
+                }
+                let Some(pack) = pack else {
+                    unresolved.extend(ids.iter().cloned());
+                    continue;
+                };
+                match pack.get_many(ids) {
+                    Ok(found) => {
+                        for id in ids {
+                            match found.get(id) {
+                                Some(block) => ds.components.add_block(id.clone(), block.clone()),
+                                None => unresolved.push(id.clone()),
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        console.warning(e.to_string());
+                        unresolved.extend(ids.iter().cloned());
+                    }
+                }
             }
         }
         if unresolved.is_empty() {
@@ -141,11 +180,8 @@ impl CcdStore {
         }
     }
 
-    /// `id`'s newest local definition.
-    fn find(&self, id: &ComponentId, console: &mut Console) -> Option<String> {
-        #[cfg(target_arch = "wasm32")]
-        let _ = console;
-        // 1. Every local source that has it, cheapest first.
+    /// Which local source holds `id`'s newest definition (cheaper sources win ties).
+    fn best_source(&self, id: &ComponentId) -> Option<Source> {
         let mut candidates: Vec<(Option<&str>, Source)> = Vec::new();
         if let Some(block) = self.bundled.block_text(id) {
             candidates.push((modified_date(block), Source::Bundled));
@@ -160,16 +196,21 @@ impl CcdStore {
             }
         }
 
-        // 2. The newest wins; displacing a cheaper source takes a strictly newer date.
         let mut best: Option<(Option<&str>, Source)> = None;
         for candidate in candidates {
             if best.is_none_or(|(date, _)| candidate.0 > date) {
                 best = Some(candidate);
             }
         }
+        best.map(|(_, source)| source)
+    }
 
-        // 3. Read it.
-        match best?.1 {
+    /// `id`'s newest local definition.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn find(&self, id: &ComponentId, console: &mut Console) -> Option<String> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = console;
+        match self.best_source(id)? {
             Source::Bundled => self.bundled.block_text(id).map(str::to_owned),
             #[cfg(not(target_arch = "wasm32"))]
             source => {
@@ -179,7 +220,7 @@ impl CcdStore {
                     _ => packs.dictionary.as_ref(),
                 }?;
                 pack.get(id).unwrap_or_else(|e| {
-                    console.warning(e);
+                    console.warning(e.to_string());
                     None
                 })
             }
@@ -261,9 +302,12 @@ impl CcdStore {
         std::fs::create_dir_all(&packs.dir).map_err(|e| format!("couldn't create {}: {e}", packs.dir.display()))?;
         let pack = match &mut packs.downloads {
             Some(pack) => pack,
-            empty => empty.insert(CcdPack::open(local::downloads_path(&packs.dir))?),
+            empty => empty.insert(
+                CcdPack::open(local::downloads_path(&packs.dir)).map_err(|e| e.to_string())?,
+            ),
         };
-        pack.append(found.iter().map(|(id, block)| (id, block.as_str())))?;
+        pack.append(found.iter().map(|(id, block)| (id, block.as_str())))
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -300,12 +344,18 @@ impl CcdStore {
             for url in DICTIONARY_URLS {
                 let (reader, about) = open_download(url)?;
                 provenance.extend(about);
-                sources.push(CcdBlocks::new(url, reader)?);
+                sources.push(CcdBlocks::new(url, reader).map_err(|e| e.to_string())?);
             }
 
             // 2. Pack the blocks as they stream in.
             let blocks = sources.into_iter().flatten();
-            let pack = CcdPack::create(local::dictionary_path(&dir), provenance, blocks, || cancel.is_cancelled())?;
+            let pack = CcdPack::create(
+                local::dictionary_path(&dir),
+                provenance,
+                blocks,
+                || cancel.is_cancelled(),
+            )
+            .map_err(|e| e.to_string())?;
             Ok(JobOutput::DictionaryInstalled { components: pack.len(), dir, elapsed: started.elapsed() })
         });
     }

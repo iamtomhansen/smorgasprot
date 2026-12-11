@@ -367,17 +367,17 @@ impl CcdLibrary {
 
     /// Reads a CCD file (plain or gzipped) and loads every block in it. Returns how many blocks
     /// were loaded.
-    pub fn add_file(&mut self, path: impl AsRef<Path>) -> std::result::Result<usize, String> {
+    pub fn add_file(&mut self, path: impl AsRef<Path>) -> Result<usize> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)
-            .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+            .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
         self.add_reader(&path.display().to_string(), file)
     }
 
     /// Loads every block in CCD bytes (plain or gzipped) already in memory, such as a download
     /// or a session's embedded definitions. `name` is only used in error messages. Returns how
     /// many blocks were loaded.
-    pub fn add_bytes(&mut self, name: &str, bytes: &[u8]) -> std::result::Result<usize, String> {
+    pub fn add_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<usize> {
         self.add_reader(name, bytes)
     }
 
@@ -397,8 +397,25 @@ impl CcdLibrary {
         structure.inline_components.len()
     }
 
+    /// Loads the requested component IDs from an indexed [`pack::CcdPack`] in a single
+    /// offset-sorted file-open pass (via [`pack::CcdPack::get_many`]), overriding any existing
+    /// entries with the same ID. Returns how many components were found and loaded.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn add_from_pack<'a>(
+        &mut self,
+        pack: &pack::CcdPack,
+        ids: impl IntoIterator<Item = &'a ComponentId>,
+    ) -> Result<usize> {
+        let blocks = pack.get_many(ids)?;
+        let count = blocks.len();
+        for (id, text) in blocks {
+            self.add_block(id, text);
+        }
+        Ok(count)
+    }
+
     /// Loads every block `reader` yields. Blocks read before an error stay loaded.
-    fn add_reader(&mut self, name: &str, reader: impl Read) -> std::result::Result<usize, String> {
+    fn add_reader(&mut self, name: &str, reader: impl Read) -> Result<usize> {
         let mut loaded = 0;
         for block in CcdBlocks::new(name, reader)? {
             let (id, text) = block?;
@@ -500,6 +517,8 @@ pub fn modified_date(block: &str) -> Option<&str> {
 pub struct CcdBlocks<'a> {
     /// Names the source in error messages.
     name: String,
+    /// True if the stream was detected as gzip-compressed.
+    is_gzip: bool,
     /// The source text, decompressed if it was gzipped.
     reader: Box<dyn BufRead + 'a>,
     /// The block being accumulated, from its `data_` line on.
@@ -513,16 +532,20 @@ pub struct CcdBlocks<'a> {
 impl<'a> CcdBlocks<'a> {
     /// Starts reading `reader`, detecting gzip by its magic bytes. `name` is only used in error
     /// messages.
-    pub fn new(name: &str, reader: impl Read + 'a) -> std::result::Result<Self, String> {
+    pub fn new(name: &str, reader: impl Read + 'a) -> Result<Self> {
         let mut reader = BufReader::new(reader);
-        let head = reader.fill_buf().map_err(|e| format!("Failed to read {name}: {e}"))?;
-        let reader: Box<dyn BufRead + 'a> = if head.starts_with(&GZIP_MAGIC) {
+        let head = reader
+            .fill_buf()
+            .map_err(|source| StructureError::Io { path: None, source })?;
+        let is_gzip = head.starts_with(&GZIP_MAGIC);
+        let reader: Box<dyn BufRead + 'a> = if is_gzip {
             Box::new(BufReader::new(flate2::read::MultiGzDecoder::new(reader)))
         } else {
             Box::new(reader)
         };
         Ok(Self {
             name: name.to_owned(),
+            is_gzip,
             reader,
             block: String::new(),
             line: String::new(),
@@ -540,7 +563,7 @@ impl<'a> CcdBlocks<'a> {
 }
 
 impl Iterator for CcdBlocks<'_> {
-    type Item = std::result::Result<(ComponentId, String), String>;
+    type Item = Result<(ComponentId, String)>;
 
     /// Reads the next block, or returns `None` at the end of the text.
     fn next(&mut self) -> Option<Self::Item> {
@@ -552,9 +575,14 @@ impl Iterator for CcdBlocks<'_> {
                     return self.take_block().map(Ok);
                 }
                 Ok(_) => {}
-                Err(e) => {
+                Err(source) => {
                     self.finished = true;
-                    return Some(Err(format!("Failed to read {}: {e}", self.name)));
+                    let err = if self.is_gzip {
+                        StructureError::Decompress { name: self.name.clone(), source }
+                    } else {
+                        StructureError::Io { path: None, source }
+                    };
+                    return Some(Err(err));
                 }
             }
             // A `data_` line completes the previous block and opens the next.
@@ -861,7 +889,7 @@ HOH O O ? N N
 
     fn library() -> CcdLibrary {
         let mut lib = CcdLibrary::new();
-        assert_eq!(lib.add_bytes("two.cif", TWO_COMPONENTS.as_bytes()), Ok(2));
+        assert_eq!(lib.add_bytes("two.cif", TWO_COMPONENTS.as_bytes()).unwrap(), 2);
         lib
     }
 
@@ -897,7 +925,7 @@ HOH O O ? N N
         let text = format!("# preamble\n{TWO_COMPONENTS}");
         let blocks: Vec<(ComponentId, String)> = CcdBlocks::new("two.cif", text.as_bytes())
             .unwrap()
-            .map(std::result::Result::unwrap)
+            .map(Result::unwrap)
             .collect();
         assert_eq!(blocks.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["GLY", "HOH"]);
         assert!(blocks[1].1.starts_with("data_HOH\n_chem_comp.id HOH\n"));
@@ -918,7 +946,7 @@ HOH O O ? N N
         let water = "data_HOH\n_chem_comp.id HOH\nloop_\n_chem_comp_atom.comp_id\n\
                      _chem_comp_atom.atom_id\n_chem_comp_atom.type_symbol\n\
                      _chem_comp_atom.charge\nHOH O O 0\nHOH H1 H 0\n";
-        assert_eq!(lib.add_bytes("water.cif", water.as_bytes()), Ok(1));
+        assert_eq!(lib.add_bytes("water.cif", water.as_bytes()).unwrap(), 1);
         assert_eq!(lib.len(), 2);
         assert_eq!(lib.component(&ComponentId::new("HOH")).unwrap().atoms.len(), 2);
     }
@@ -954,7 +982,7 @@ HOH O O ? N N
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(TWO_COMPONENTS.as_bytes()).unwrap();
         let mut lib = CcdLibrary::new();
-        assert_eq!(lib.add_bytes("two.cif.gz", &gz.finish().unwrap()), Ok(2));
+        assert_eq!(lib.add_bytes("two.cif.gz", &gz.finish().unwrap()).unwrap(), 2);
     }
 
     #[test]

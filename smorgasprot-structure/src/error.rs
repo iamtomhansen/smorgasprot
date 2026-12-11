@@ -107,6 +107,10 @@ pub enum StructureError {
     },
     /// Input contained no usable models or atoms when coordinates were requested.
     EmptyStructure { name: String },
+    /// Indexed CCD pack format, integrity, or index-mismatch error.
+    CcdPack { path: Option<PathBuf>, message: String },
+    /// Caller-requested cancellation (e.g. during streaming pack creation).
+    Cancelled,
     /// Requested operation or format is not yet implemented or disabled by Cargo features.
     Unsupported { feature: String },
 }
@@ -147,6 +151,11 @@ impl fmt::Display for StructureError {
                 None => write!(f, "{name}: invalid value {value:?} for `{category}.{field}`"),
             },
             Self::EmptyStructure { name } => write!(f, "No models or atoms found in {name}"),
+            Self::CcdPack { path: Some(p), message } => {
+                write!(f, "{}: {message}", p.display())
+            }
+            Self::CcdPack { path: None, message } => f.write_str(message),
+            Self::Cancelled => f.write_str("operation cancelled"),
             Self::Unsupported { feature } => write!(f, "Unsupported operation: {feature}"),
         }
     }
