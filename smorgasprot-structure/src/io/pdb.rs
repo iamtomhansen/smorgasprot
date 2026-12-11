@@ -5,23 +5,23 @@
 //! - [`reader`] — fixed-column PDB v3.30 reader honoring [`ReadOptions`] (including Hybrid-36
 //!   serials, `CRYST1`/`SCALE`/`ORIGX`/`MTRIX`, `REMARK 350`, `SSBOND`/`LINK`/`CONECT`, and
 //!   `MODEL`/`ENDMDL`).
-//! - [`read_pdb`] / [`read_pdb_with`] — parses PDB text into a [`Structure`].
+//! - [`writer`] — fixed-column PDB v3.30 writer with Hybrid-36 encoding.
+//! - [`read_pdb`] / [`read_pdb_with`] / [`write_pdb`] — full PDB I/O.
 //! - [`parse_deposited_sec_struct`] — parses fixed-column `HELIX` and `SHEET` records.
 //!
 //! ## Considerations
 //! Legacy PDB v3.30 encodes helices (`HELIX`) and strands (`SHEET`), but does not carry turn or
-//! bend annotations the way mmCIF `_struct_conf` does.
+//! bend annotations, `_entity` tables, `label_asym_id`, or >3-character CCD IDs the way mmCIF
+//! does.
 //!
 //! ## References
 //! - wwPDB PDB File Format v3.30: https://www.wwpdb.org/documentation/file-format-content/format33/v3.3.html
-//!
-//! ## TODO
-//! - Add `io::pdb::writer` (Step 4) for format conversion.
 
 pub mod reader;
+pub mod writer;
 
-use crate::error::{Result, StructureError};
-use crate::io::ReadOptions;
+use crate::error::{Result, WriteWarning};
+use crate::io::{ReadOptions, WriteOptions, WriteOutput};
 use crate::model::{ChainName, DepositedSecStruct, DepositedSecStructKind, HelixClass, Structure};
 
 /// Official wwPDB PDB File Format v3.30 fixed-column byte ranges (0-based half-open `[start..end)`,
@@ -215,9 +215,21 @@ pub fn read_pdb_with(name: &str, text: &str, options: &ReadOptions) -> Result<St
     reader::read(name, text, options)
 }
 
-/// Placeholder: serializes `structure` as legacy fixed-column PDB text.
-pub fn write_pdb(_structure: &Structure) -> Result<String> {
-    Err(StructureError::Unsupported { feature: "PDB writer is planned for Step 4".to_owned() })
+/// Serializes `structure` as legacy fixed-column PDB v3.30 text.
+pub fn write_pdb(structure: &Structure) -> Result<String> {
+    writer::write(structure)
+}
+
+/// Serializes `structure` as legacy fixed-column PDB v3.30 text with custom [`WriteOptions`],
+/// returning both the formatted text and a [`crate::io::WriteReport`] of any warnings.
+pub fn write_pdb_with(structure: &Structure, options: &WriteOptions) -> Result<WriteOutput> {
+    writer::write_with(structure, options)
+}
+
+/// Inspects `structure` and returns any [`WriteWarning`]s that would be emitted when exporting to
+/// legacy PDB v3.30.
+pub fn check_pdb_warnings(structure: &Structure) -> Vec<WriteWarning> {
+    writer::collect_warnings(structure)
 }
 
 /// Reads fixed-column `HELIX` and `SHEET` records into [`DepositedSecStruct`] spans.

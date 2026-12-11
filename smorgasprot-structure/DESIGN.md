@@ -237,11 +237,11 @@ smorgasprot-structure/
             │       ├── lexer.rs    # Zero-copy STAR/CIF 1.1 tokenizer with DocSpan diagnostics
             │       ├── document.rs # Lossless CifDocument / CifBlock / CifCategory (database-like access)
             │       ├── reader.rs   # Native CifBlock → Structure reader (ReadOptions-aware + inline CCD harvesting)
-            │       └── writer.rs   # (Planned) Structure → PDBx/mmCIF text serialization
+            │       └── writer.rs   # Native Structure → PDBx/mmCIF (STAR / CIF 1.1) serializer
             └── pdb.rs              # Public facade for legacy PDB I/O
                 └── pdb/
                     ├── reader.rs   # Native PDB v3.30 fixed-column reader (Hybrid-36, REMARK 350, LINK/CONECT)
-                    └── writer.rs   # (Planned) Structure → PDB text serialization
+                    └── writer.rs   # Native PDB v3.30 fixed-column writer (Hybrid-36, REMARK 350, SSBOND/LINK/CONECT)
 ```
 
 ---

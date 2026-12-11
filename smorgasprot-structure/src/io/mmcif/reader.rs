@@ -1064,22 +1064,22 @@ fn harvest_inline_components_from_block(block: &CifBlock<'_>) -> Vec<(String, St
                 text.push_str("_chem_comp.");
                 text.push_str(col_name);
                 text.push(' ');
-                write_cif_value(&mut text, row.get(col_idx));
+                crate::io::mmcif::document::write_cif_value(&mut text, row.get(col_idx));
                 text.push('\n');
             }
         } else {
             text.push_str("_chem_comp.id ");
-            write_cif_value(&mut text, CifValue::Value(&comp_id));
+            crate::io::mmcif::document::write_cif_value(&mut text, CifValue::Value(&comp_id));
             text.push('\n');
         }
 
         if let Some(indices) = atom_rows.get(&comp_id) {
-            write_cif_loop(&mut text, "chem_comp_atom", atom_cat, indices);
+            atom_cat.write_cif_rows(&mut text, "chem_comp_atom", indices);
         }
         if let (Some(cat), Some(indices)) = (bond_cat, bond_rows.get(&comp_id))
             && !indices.is_empty()
         {
-            write_cif_loop(&mut text, "chem_comp_bond", cat, indices);
+            cat.write_cif_rows(&mut text, "chem_comp_bond", indices);
         }
 
         out.push((comp_id, text));
@@ -1097,78 +1097,5 @@ fn merge_inline_components(dst: &mut Vec<(String, String)>, incoming: Vec<(Strin
             dst.push((id, text));
         }
     }
-}
-
-/// Formats a subset of rows from `cat` as a CIF `loop_` table.
-fn write_cif_loop(out: &mut String, category_name: &str, cat: &CifCategory<'_>, rows: &[usize]) {
-    out.push_str("loop_\n");
-    for col_name in &cat.columns {
-        out.push('_');
-        out.push_str(category_name);
-        out.push('.');
-        out.push_str(col_name);
-        out.push('\n');
-    }
-    for &row_idx in rows {
-        let row = cat.row(row_idx);
-        for col_idx in 0..cat.columns.len() {
-            if col_idx > 0 {
-                out.push(' ');
-            }
-            write_cif_value(out, row.get(col_idx));
-        }
-        out.push('\n');
-    }
-}
-
-/// Appends `val` to `out` with valid CIF 1.1 quoting when needed.
-fn write_cif_value(out: &mut String, val: CifValue<'_>) {
-    match val {
-        CifValue::Inapplicable => out.push('.'),
-        CifValue::Missing => out.push('?'),
-        CifValue::Value(s) => {
-            if s.is_empty() {
-                out.push_str("''");
-            } else if s.contains('\n') || s.contains('\r') {
-                out.push_str("\n;");
-                out.push_str(s);
-                out.push_str("\n;");
-            } else if needs_cif_quoting(s) {
-                if !s.contains('\'') {
-                    out.push('\'');
-                    out.push_str(s);
-                    out.push('\'');
-                } else if !s.contains('"') {
-                    out.push('"');
-                    out.push_str(s);
-                    out.push('"');
-                } else {
-                    out.push_str("\n;");
-                    out.push_str(s);
-                    out.push_str("\n;");
-                }
-            } else {
-                out.push_str(s);
-            }
-        }
-    }
-}
-
-/// Returns true if `s` must be quoted to remain an unambiguous CIF 1.1 data value.
-fn needs_cif_quoting(s: &str) -> bool {
-    if s == "." || s == "?" {
-        return true;
-    }
-    let first = s.as_bytes()[0];
-    if matches!(first, b'_' | b'#' | b'$' | b'\'' | b'"' | b'[' | b']' | b';') {
-        return true;
-    }
-    if s.bytes().any(|b| b.is_ascii_whitespace() || b == b'\'' || b == b'"') {
-        return true;
-    }
-    let lower = s.to_ascii_lowercase();
-    lower.starts_with("data_")
-        || lower.starts_with("save_")
-        || matches!(lower.as_str(), "loop_" | "stop_" | "global_")
 }
 

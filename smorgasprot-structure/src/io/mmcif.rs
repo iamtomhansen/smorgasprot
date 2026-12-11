@@ -6,27 +6,27 @@
 //! - [`document`] — lossless [`CifDocument`] / [`CifBlock`] / [`CifCategory`] tables with
 //!   zero-allocation filtered scanning for high-throughput metadata queries.
 //! - [`reader`] — native [`CifBlock`] → [`Structure`] builder honoring [`ReadOptions`].
-//! - [`read_mmcif`] / [`read_mmcif_with`] — parses mmCIF text into a [`Structure`] with zero
+//! - [`writer`] — native [`Structure`] → PDBx/mmCIF (STAR / CIF 1.1) serializer.
+//! - [`read_mmcif`] / [`read_mmcif_with`] / [`write_mmcif`] — full round-trip mmCIF I/O with zero
 //!   external parser dependencies.
 //!
 //! ## Considerations
-//! PDBx/mmCIF parsing is 100% native with zero external structure-parsing dependencies.
+//! PDBx/mmCIF reading and writing are 100% native with zero external structure-parsing
+//! dependencies.
 //!
 //! ## References
 //! - Official PDBx/mmCIF dictionary: https://mmcif.wwpdb.org/pdbx-mmcif-home-page.html
-//!
-//! ## TODO
-//! - Add `io::mmcif::writer` (Step 4) for round-trip mmCIF export.
 
 pub mod document;
 pub mod lexer;
 pub mod reader;
+pub mod writer;
 
 pub use document::{CifBlock, CifCategory, CifDocument, CifRow, CifValue};
 pub use reader::build_structure_from_block;
 
-use crate::error::{Result, Strictness, StructureError};
-use crate::io::ReadOptions;
+use crate::error::{Result, Strictness};
+use crate::io::{ReadOptions, WriteOptions, WriteOutput, WriteReport};
 use crate::model::{ChainName, DepositedSecStruct, DepositedSecStructKind, HelixClass, Structure};
 
 /// Parses PDBx/mmCIF text into a [`Structure`] with default [`ReadOptions`].
@@ -39,9 +39,15 @@ pub fn read_mmcif_with(name: &str, text: &str, options: &ReadOptions) -> Result<
     reader::read(name, text, options)
 }
 
-/// Placeholder: serializes `structure` as PDBx/mmCIF text.
-pub fn write_mmcif(_structure: &Structure) -> Result<String> {
-    Err(StructureError::Unsupported { feature: "mmCIF writer is planned for Step 4".to_owned() })
+/// Serializes `structure` as valid PDBx/mmCIF (STAR / CIF 1.1) text.
+pub fn write_mmcif(structure: &Structure) -> Result<String> {
+    writer::write(structure)
+}
+
+/// Serializes `structure` as lossless PDBx/mmCIF text with custom [`WriteOptions`], returning
+/// both the text and an empty [`WriteReport`].
+pub fn write_mmcif_with(structure: &Structure, _options: &WriteOptions) -> Result<WriteOutput> {
+    Ok(WriteOutput { text: writer::write(structure)?, report: WriteReport::default() })
 }
 
 /// Reads `_struct_conf` and `_struct_sheet_range` categories via [`CifDocument::parse_filtered`]
@@ -75,12 +81,14 @@ pub fn extract_sec_struct_from_block(block: &CifBlock<'_>) -> Vec<DepositedSecSt
             continue;
         };
         let type_col = cat.col_index("conf_type_id");
+        let class_col = cat.col_index("pdbx_PDB_helix_class");
 
         for row in cat.rows() {
             let kind = if is_sheet {
                 Some(DepositedSecStructKind::Sheet)
             } else {
-                type_col.and_then(|c| row.str(c)).and_then(parse_conf_type)
+                let pdb_class = class_col.and_then(|c| row.str(c));
+                type_col.and_then(|c| row.str(c)).and_then(|t| parse_conf_type(t, pdb_class))
             };
             if let (Some(kind), Some(chain), Some(Ok(start)), Some(Ok(end))) = (
                 kind,
@@ -100,8 +108,9 @@ pub fn extract_sec_struct_from_block(block: &CifBlock<'_>) -> Vec<DepositedSecSt
     spans
 }
 
-/// Interprets an mmCIF `_struct_conf.conf_type_id`.
-fn parse_conf_type(value: &str) -> Option<DepositedSecStructKind> {
+/// Interprets an mmCIF `_struct_conf.conf_type_id`, consulting `_struct_conf.pdbx_PDB_helix_class`
+/// when the deposited `conf_type_id` is generic (`HELX_P` / `HELX_N`).
+fn parse_conf_type(value: &str, pdb_helix_class: Option<&str>) -> Option<DepositedSecStructKind> {
     let value = value.to_ascii_uppercase();
     let helix_class = match value.as_str() {
         "HELX_RH_AL_P" => HelixClass::Alpha,
@@ -112,7 +121,14 @@ fn parse_conf_type(value: &str) -> Option<DepositedSecStructKind> {
         "STRN" => return Some(DepositedSecStructKind::Sheet),
         "BEND" => return Some(DepositedSecStructKind::Bend),
         _ if value.starts_with("TURN") => return Some(DepositedSecStructKind::Turn),
-        _ if value.starts_with("HELX") => HelixClass::Other,
+        _ if value.starts_with("HELX") => match pdb_helix_class.and_then(|s| s.parse::<u8>().ok()) {
+            Some(1) => HelixClass::Alpha,
+            Some(3) => HelixClass::Pi,
+            Some(5) => HelixClass::ThreeTen,
+            Some(6) => HelixClass::LeftHandedAlpha,
+            Some(9 | 10) => HelixClass::PolyProline,
+            _ => HelixClass::Other,
+        },
         _ => return None,
     };
     Some(DepositedSecStructKind::Helix(helix_class))

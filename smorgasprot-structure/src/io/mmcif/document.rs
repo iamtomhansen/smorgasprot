@@ -519,6 +519,141 @@ fn skip_save_frame(name: &str, lexer: &mut Lexer<'_, '_>, open_span: DocSpan) ->
     })
 }
 
+// --- STAR / CIF 1.1 Serialization ---------------------------------------------------------------
+
+impl<'a> CifDocument<'a> {
+    /// Serializes all blocks in this document back to valid STAR / CIF 1.1 text.
+    pub fn to_cif_string(&self) -> String {
+        let mut out = String::new();
+        for block in &self.blocks {
+            block.write_cif(&mut out);
+        }
+        out
+    }
+}
+
+impl<'a> CifBlock<'a> {
+    /// Appends this `data_<name>` block and all its categories to `out` in valid CIF 1.1 syntax.
+    pub fn write_cif(&self, out: &mut String) {
+        out.push_str("data_");
+        out.push_str(self.name);
+        out.push_str("\n#\n");
+        for cat in &self.categories {
+            cat.write_cif(out);
+            out.push_str("#\n");
+        }
+    }
+}
+
+impl<'a> CifCategory<'a> {
+    /// Appends this category (key–value pairs if `!self.is_loop && self.row_count == 1`, otherwise
+    /// a `loop_` table) to `out`.
+    pub fn write_cif(&self, out: &mut String) {
+        if self.columns.is_empty() || self.row_count == 0 {
+            return;
+        }
+        if !self.is_loop && self.row_count == 1 {
+            let row = self.row(0);
+            for (col_idx, col_name) in self.columns.iter().enumerate() {
+                out.push('_');
+                if !self.name.is_empty() {
+                    out.push_str(self.name);
+                    out.push('.');
+                }
+                out.push_str(col_name);
+                out.push(' ');
+                write_cif_value(out, row.get(col_idx));
+                out.push('\n');
+            }
+        } else {
+            let rows: Vec<usize> = (0..self.row_count).collect();
+            self.write_cif_rows(out, self.name, &rows);
+        }
+    }
+
+    /// Appends the specified subset of row indices from this category as a CIF `loop_` table under
+    /// `category_name`.
+    pub fn write_cif_rows(&self, out: &mut String, category_name: &str, rows: &[usize]) {
+        if self.columns.is_empty() || rows.is_empty() {
+            return;
+        }
+        out.push_str("loop_\n");
+        for col_name in &self.columns {
+            out.push('_');
+            if !category_name.is_empty() {
+                out.push_str(category_name);
+                out.push('.');
+            }
+            out.push_str(col_name);
+            out.push('\n');
+        }
+        for &row_idx in rows {
+            let row = self.row(row_idx);
+            for col_idx in 0..self.columns.len() {
+                if col_idx > 0 {
+                    out.push(' ');
+                }
+                write_cif_value(out, row.get(col_idx));
+            }
+            out.push('\n');
+        }
+    }
+}
+
+/// Appends a [`CifValue`] to `out` using valid STAR / CIF 1.1 quoting rules.
+pub fn write_cif_value(out: &mut String, val: CifValue<'_>) {
+    match val {
+        CifValue::Inapplicable => out.push('.'),
+        CifValue::Missing => out.push('?'),
+        CifValue::Value(s) => write_cif_str(out, s),
+    }
+}
+
+/// Appends a concrete string value `s` to `out` with valid CIF 1.1 quoting when needed.
+pub fn write_cif_str(out: &mut String, s: &str) {
+    if s.is_empty() {
+        out.push_str("''");
+    } else if s.contains('\n') || s.contains('\r') {
+        out.push_str("\n;");
+        out.push_str(s);
+        out.push_str("\n;");
+    } else if needs_cif_quoting(s) {
+        if !s.contains('\'') {
+            out.push('\'');
+            out.push_str(s);
+            out.push('\'');
+        } else if !s.contains('"') {
+            out.push('"');
+            out.push_str(s);
+            out.push('"');
+        } else {
+            out.push_str("\n;");
+            out.push_str(s);
+            out.push_str("\n;");
+        }
+    } else {
+        out.push_str(s);
+    }
+}
+
+/// Returns true if `s` must be quoted to remain an unambiguous CIF 1.1 data value.
+pub fn needs_cif_quoting(s: &str) -> bool {
+    if s.is_empty() || s == "." || s == "?" {
+        return true;
+    }
+    let first = s.as_bytes()[0];
+    if matches!(first, b'_' | b'#' | b'$' | b'\'' | b'"' | b'[' | b']' | b';') {
+        return true;
+    }
+    if s.bytes().any(|b| b.is_ascii_whitespace() || b == b'\'' || b == b'"') {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("data_")
+        || lower.starts_with("save_")
+        || matches!(lower.as_str(), "loop_" | "stop_" | "global_")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

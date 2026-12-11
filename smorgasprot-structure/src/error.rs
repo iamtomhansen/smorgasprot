@@ -1,9 +1,10 @@
-//! Structured error types, source spans, and parse diagnostics.
+//! Structured error types, source spans, parse diagnostics, and export warnings.
 //!
 //! ## Summary
-//! Defines [`StructureError`] (aliased via [`Result`]), 1-based source positions ([`DocSpan`]), and
-//! parser strictness / diagnostic types ([`Strictness`], [`Severity`], [`ParseDiagnostic`]) used
-//! across all `smorgasprot-structure` I/O, crystallography, and editing modules.
+//! Defines [`StructureError`] (aliased via [`Result`]), 1-based source positions ([`DocSpan`]),
+//! strictness / parse diagnostic types ([`Strictness`], [`Severity`], [`ParseDiagnostic`]), and
+//! structured export warnings ([`WriteWarning`]) used across all `smorgasprot-structure` I/O,
+//! crystallography, and editing modules.
 //!
 //! ## Considerations
 //! - **Source spans**: Every syntax and field-level error carries a [`DocSpan`] (1-based line and
@@ -11,7 +12,13 @@
 //!   in multi-megabyte mmCIF/PDB files.
 //! - **Strict vs. lenient modes**: Real-world deposited and predicted structure files frequently
 //!   omit optional metadata or contain minor formatting quirks. [`Strictness`] lets callers
-//!   choose between failing fast (`Strict`) and skipping recoverable non-fatal issues (`Lenient`).
+//!   choose between failing fast (`Strict`) and recovering (`Lenient`) during both reading and
+//!   lossy format export (e.g. mmCIF → legacy PDB).
+//! - **Structured export warnings (no hidden stderr output)**: As a pure-Rust, WASM-safe library,
+//!   writers never print directly to `stderr`. Instead, lossy conversions return [`WriteWarning`]
+//!   values inside a `#[must_use]` [`crate::io::WriteReport`] (or fail loudly with
+//!   [`StructureError::LossyWrite`] under [`Strictness::Strict`]), so CLIs can log them and GUIs
+//!   can surface them directly to users.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -44,12 +51,12 @@ impl fmt::Display for DocSpan {
     }
 }
 
-/// Controls how parsers respond to recoverable format anomalies.
+/// Controls how parsers and writers respond to recoverable anomalies or lossy format conversions.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Strictness {
-    /// Reject any non-conforming syntax, ragged rows, or malformed optional records.
+    /// Reject any non-conforming syntax, ragged rows, malformed optional records, or lossy export.
     Strict,
-    /// Recover from minor quirks in optional records where possible (default).
+    /// Recover from minor quirks and collect non-fatal warnings where possible (default).
     #[default]
     Lenient,
 }
@@ -82,6 +89,68 @@ impl fmt::Display for ParseDiagnostic {
     }
 }
 
+/// A structured non-fatal warning emitted when serializing a [`crate::model::Structure`] into a
+/// target format that alters semantics or drops annotations (for example, legacy PDB v3.30).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteWarning {
+    /// One or more chains carry a `label_asym_id` that differs from `auth_asym_id`. Legacy PDB
+    /// only provides a single chain column, so these chains are written under `auth_asym_id`
+    /// (which may collapse distinct mmCIF `label_asym_id` chains into one PDB chain).
+    ///
+    /// Each tuple is `(label_asym_id, auth_asym_id)`.
+    ChainLabelMismatch { mappings: Vec<(String, String)> },
+    /// Secondary-structure annotations that legacy PDB cannot encode (`TURN` / `BEND`) were
+    /// omitted from the output.
+    SecStructOmitted { turns: usize, bends: usize },
+    /// One or more frames hold [`crate::model::BfactorKind::Plddt`] confidence scores; legacy PDB
+    /// has no `_ma_qa_metric` record, so pLDDT values were written into the B-factor column
+    /// (columns 61–66).
+    PlddtWrittenAsBfactor,
+}
+
+impl fmt::Display for WriteWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ChainLabelMismatch { mappings } => {
+                write!(
+                    f,
+                    "PDB format has no label_asym_id column; {} chain(s) written under \
+                     auth_asym_id (",
+                    mappings.len()
+                )?;
+                for (i, (label, auth)) in mappings.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{label} -> {auth}")?;
+                }
+                f.write_str(")")
+            }
+            Self::SecStructOmitted { turns, bends } => match (*turns, *bends) {
+                (t, b) if t > 0 && b > 0 => write!(
+                    f,
+                    "PDB format does not support Turn/Bend secondary structure; omitted {t} \
+                     turn(s) and {b} bend(s)"
+                ),
+                (t, 0) => write!(
+                    f,
+                    "PDB format does not support Turn secondary structure; omitted {t} turn(s)"
+                ),
+                (0, b) => write!(
+                    f,
+                    "PDB format does not support Bend secondary structure; omitted {b} bend(s)"
+                ),
+                _ => f.write_str("PDB format does not support Turn/Bend secondary structure"),
+            },
+            Self::PlddtWrittenAsBfactor => f.write_str(
+                "pLDDT confidence scores were written into the PDB B-factor column \
+                 (PDB has no _ma_qa_metric record)",
+            ),
+        }
+    }
+}
+
 /// Structured error returned by `smorgasprot-structure` operations.
 #[derive(Debug)]
 pub enum StructureError {
@@ -109,6 +178,8 @@ pub enum StructureError {
     EmptyStructure { name: String },
     /// Indexed CCD pack format, integrity, or index-mismatch error.
     CcdPack { path: Option<PathBuf>, message: String },
+    /// Strict export rejected a lossy serialization that produced one or more [`WriteWarning`]s.
+    LossyWrite { format: crate::io::StructureFormat, warnings: Vec<WriteWarning> },
     /// Caller-requested cancellation (e.g. during streaming pack creation).
     Cancelled,
     /// Requested operation or format is not yet implemented or disabled by Cargo features.
@@ -155,6 +226,17 @@ impl fmt::Display for StructureError {
                 write!(f, "{}: {message}", p.display())
             }
             Self::CcdPack { path: None, message } => f.write_str(message),
+            Self::LossyWrite { format, warnings } => {
+                write!(
+                    f,
+                    "Strict {format} export rejected due to {} lossy conversion warning(s):",
+                    warnings.len()
+                )?;
+                for w in warnings {
+                    write!(f, "\n  - {w}")?;
+                }
+                Ok(())
+            }
             Self::Cancelled => f.write_str("operation cancelled"),
             Self::Unsupported { feature } => write!(f, "Unsupported operation: {feature}"),
         }

@@ -22,17 +22,17 @@
 //!   https://doi.org/10.17487/RFC1952
 //!
 //! ## TODO
-//! - Implement writers ([`write_string`], [`write_file`]) for round-trip format conversion (Step 4).
 //! - Add future format modules (BinaryCIF `.bcif`, GROMACS `.gro`/`.xtc`, optional `chematic`
 //!   SMILES/MOL/MOL2).
 
 pub mod mmcif;
 pub mod pdb;
 
+use std::fmt;
 use std::io::Read as _;
 use std::path::Path;
 
-use crate::error::{Result, Strictness, StructureError};
+use crate::error::{Result, Strictness, StructureError, WriteWarning};
 use crate::model::Structure;
 
 /// First two bytes of every gzip stream (RFC 1952).
@@ -62,6 +62,15 @@ impl StructureFormat {
         let lower = name.to_ascii_lowercase();
         let ext = Path::new(strip_gz(&lower)).extension()?.to_str()?;
         Self::EXTENSIONS.iter().find(|(e, _)| *e == ext).map(|&(_, format)| format)
+    }
+}
+
+impl fmt::Display for StructureFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pdb => f.write_str("PDB"),
+            Self::Mmcif => f.write_str("mmCIF"),
+        }
     }
 }
 
@@ -335,23 +344,145 @@ pub fn read_str_with(
     }
 }
 
-/// Placeholder: serializes `structure` into the requested text [`StructureFormat`].
-pub fn write_string(structure: &Structure, format: StructureFormat) -> Result<String> {
-    match format {
-        StructureFormat::Pdb => pdb::write_pdb(structure),
-        StructureFormat::Mmcif => mmcif::write_mmcif(structure),
+/// Configuration controlling how structures are serialized.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriteOptions {
+    /// Controls how lossy format conversions (such as mmCIF → legacy PDB) are handled:
+    /// - [`Strictness::Lenient`] (default): succeed and return all [`WriteWarning`]s in
+    ///   [`WriteReport`].
+    /// - [`Strictness::Strict`]: fail with [`StructureError::LossyWrite`] before emitting any
+    ///   output if one or more [`WriteWarning`]s are produced.
+    pub strictness: Strictness,
+}
+
+impl WriteOptions {
+    /// Lenient export (default): serializes the structure and collects any [`WriteWarning`]s.
+    pub const fn lenient() -> Self {
+        Self { strictness: Strictness::Lenient }
+    }
+
+    /// Strict export: fails with [`StructureError::LossyWrite`] if any [`WriteWarning`] would be
+    /// emitted.
+    pub const fn strict() -> Self {
+        Self { strictness: Strictness::Strict }
+    }
+
+    /// Sets export strictness ([`Strictness::Lenient`] vs. [`Strictness::Strict`]).
+    pub const fn with_strictness(mut self, strictness: Strictness) -> Self {
+        self.strictness = strictness;
+        self
     }
 }
 
-/// Placeholder: writes `structure` to `path`, inferring format from the file extension.
-pub fn write_file(structure: &Structure, path: impl AsRef<Path>) -> Result<()> {
+/// Non-fatal diagnostic summary returned by structure writers.
+#[must_use = "check `WriteReport::warnings` to surface lossy format conversion warnings"]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WriteReport {
+    /// Warnings describing semantics altered or annotations omitted by the target format.
+    pub warnings: Vec<WriteWarning>,
+}
+
+impl WriteReport {
+    /// Returns `true` if no warnings were emitted.
+    #[inline]
+    pub fn is_clean(&self) -> bool {
+        self.warnings.is_empty()
+    }
+
+    /// Returns `true` if one or more warnings were emitted.
+    #[inline]
+    pub fn has_warnings(&self) -> bool {
+        !self.warnings.is_empty()
+    }
+}
+
+impl fmt::Display for WriteReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, warning) in self.warnings.iter().enumerate() {
+            if i > 0 {
+                f.write_str("\n")?;
+            }
+            write!(f, "warning: {warning}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Serialized structure text paired with its [`WriteReport`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteOutput {
+    /// Serialized file text.
+    pub text: String,
+    /// Non-fatal warnings emitted during serialization.
+    pub report: WriteReport,
+}
+
+/// Pre-flight check returning any [`WriteWarning`]s that would be emitted when writing `structure`
+/// in `format` (always empty for lossless [`StructureFormat::Mmcif`]).
+pub fn write_warnings(structure: &Structure, format: StructureFormat) -> Vec<WriteWarning> {
+    match format {
+        StructureFormat::Pdb => pdb::check_pdb_warnings(structure),
+        StructureFormat::Mmcif => Vec::new(),
+    }
+}
+
+/// Serializes `structure` into the requested text [`StructureFormat`] with default
+/// ([`Strictness::Lenient`]) options.
+///
+/// Use [`write_string_with`] to inspect [`WriteReport::warnings`] or enforce
+/// [`WriteOptions::strict`].
+pub fn write_string(structure: &Structure, format: StructureFormat) -> Result<String> {
+    write_string_with(structure, format, &WriteOptions::default()).map(|out| out.text)
+}
+
+/// Serializes `structure` into `format` with custom [`WriteOptions`], returning both the text and
+/// its [`WriteReport`].
+pub fn write_string_with(
+    structure: &Structure,
+    format: StructureFormat,
+    options: &WriteOptions,
+) -> Result<WriteOutput> {
+    match format {
+        StructureFormat::Pdb => pdb::write_pdb_with(structure, options),
+        StructureFormat::Mmcif => mmcif::write_mmcif_with(structure, options),
+    }
+}
+
+/// Writes `structure` to `path` with default ([`Strictness::Lenient`]) options, inferring format
+/// from the file extension, transparently gzip-compressing when the path ends with `.gz`, and
+/// returning a [`WriteReport`] of any lossy-conversion warnings.
+pub fn write_file(structure: &Structure, path: impl AsRef<Path>) -> Result<WriteReport> {
+    write_file_with(structure, path, &WriteOptions::default())
+}
+
+/// Writes `structure` to `path` with custom [`WriteOptions`], inferring format from the file
+/// extension and transparently gzip-compressing when the path ends with `.gz`.
+///
+/// Under [`WriteOptions::strict`], any [`WriteWarning`] fails with [`StructureError::LossyWrite`]
+/// *before* opening or creating `path`.
+pub fn write_file_with(
+    structure: &Structure,
+    path: impl AsRef<Path>,
+    options: &WriteOptions,
+) -> Result<WriteReport> {
+    use std::io::Write as _;
+
     let path = path.as_ref();
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let format = StructureFormat::from_file_name(name)
         .ok_or_else(|| StructureError::UnknownFormat { name: name.to_owned() })?;
-    let text = write_string(structure, format)?;
-    std::fs::write(path, text)
-        .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })
+    let WriteOutput { text, report } = write_string_with(structure, format, options)?;
+    if strip_gz(name).len() != name.len() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text.as_bytes())
+            .and_then(|()| gz.finish())
+            .and_then(|bytes| std::fs::write(path, bytes))
+            .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
+    } else {
+        std::fs::write(path, text)
+            .map_err(|source| StructureError::Io { path: Some(path.to_path_buf()), source })?;
+    }
+    Ok(report)
 }
 
 /// Strips a trailing `.gz`, case-insensitively.
