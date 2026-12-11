@@ -47,6 +47,8 @@ pub fn retain_atoms(_structure: &mut Structure, _keep: impl FnMut(AtomIdx) -> bo
 }
 
 /// Placeholder: merges `other` into `target`, appending its chains, residues, atoms, and bonds.
-pub fn merge(_target: &mut Structure, _other: &Structure) -> Result<(), String> {
-    todo!("Structure merging across single- and multi-frame structures is TBD")
+pub fn merge(_target: &mut Structure, _other: &Structure) -> crate::error::Result<()> {
+    Err(crate::error::StructureError::Unsupported {
+        feature: "structure merging across single- and multi-frame structures is TBD".to_owned(),
+    })
 }

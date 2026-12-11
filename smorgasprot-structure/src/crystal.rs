@@ -211,11 +211,20 @@ pub struct SpecialPosition {
 
 /// Placeholder: expands the asymmetric unit of `structure` into a full unit cell, collapsing
 /// special-position atoms and rewriting cross-symmetry connections.
-pub fn expand_unit_cell(_structure: &Structure) -> Result<Structure, String> {
-    todo!("Unit cell expansion and special-position resolution are planned for Phase 3")
+pub fn expand_unit_cell(_structure: &Structure) -> crate::error::Result<Structure> {
+    Err(crate::error::StructureError::Unsupported {
+        feature: "unit cell expansion and special-position resolution are planned for Phase 3"
+            .to_owned(),
+    })
 }
 
 /// Placeholder: reconstructs the biological assembly identified by `assembly_id`.
-pub fn expand_assembly(_structure: &Structure, _assembly_id: &str) -> Result<Structure, String> {
-    todo!("Biological assembly expansion and cross-symmetry bond rewriting are planned for Phase 3")
+pub fn expand_assembly(
+    _structure: &Structure,
+    _assembly_id: &str,
+) -> crate::error::Result<Structure> {
+    Err(crate::error::StructureError::Unsupported {
+        feature: "biological assembly expansion and cross-symmetry bond rewriting are planned for Phase 3"
+            .to_owned(),
+    })
 }

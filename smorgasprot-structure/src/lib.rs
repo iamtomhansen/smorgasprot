@@ -17,6 +17,7 @@ pub mod ccd;
 pub mod crystal;
 pub mod edit;
 pub mod element;
+pub mod error;
 pub mod io;
 pub mod model;
 
@@ -25,7 +26,11 @@ pub use crystal::{
     SymmetryCode, UnitCell,
 };
 pub use element::Element;
-pub use io::{StructureFormat, decode_text, read_bytes, read_file, read_str};
+pub use error::{ParseDiagnostic, Result, Severity, DocSpan, Strictness, StructureError};
+pub use io::{
+    ReadOptions, ReadSections, StructureFormat, decode_text, read_bytes, read_bytes_with,
+    read_file, read_file_with, read_str, read_str_with,
+};
 pub use model::{
     Atom, AtomIdx, BfactorKind, Bond, BondOrder, BondOrigin, Chain, ChainIdx, ChainName,
     ConnectionKind, DepositedConnection, DepositedSecStruct, DepositedSecStructKind, EntityIdx,
@@ -86,6 +91,26 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let s = read_file(root.join("1TRZ.pdb")).expect("1TRZ.pdb");
         assert_1trz_invariants("1TRZ.pdb", &s);
+    }
+
+    #[test]
+    fn read_options_presets_on_1trz_cif() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+
+        // Metadata-only skips atoms completely (runs purely through native CifDocument).
+        let meta = read_file_with(root.join("1TRZ.cif"), &ReadOptions::metadata_only())
+            .expect("metadata-only 1TRZ.cif");
+        assert!(meta.atoms.is_empty());
+        assert!(meta.frames.is_empty());
+        assert!(!meta.deposited_sec_struct.is_empty());
+
+        // Coordinates-only skips crystal, connections, and secondary structure.
+        let coords = read_file_with(root.join("1TRZ.cif"), &ReadOptions::coordinates_only())
+            .expect("coordinates-only 1TRZ.cif");
+        assert!(!coords.atoms.is_empty());
+        assert!(coords.crystal.is_none());
+        assert!(coords.deposited_connections.is_empty());
+        assert!(coords.deposited_sec_struct.is_empty());
     }
 
     #[test]

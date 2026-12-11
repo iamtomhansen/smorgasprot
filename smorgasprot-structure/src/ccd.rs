@@ -97,6 +97,8 @@ pub struct ChemComp {
 
 /// Placeholder: parses a single CCD `data_` block into a [`ChemComp`] using the native mmCIF
 /// reader.
-pub fn parse_chem_comp(_cif_block: &str) -> Result<ChemComp, String> {
-    todo!("Native mmCIF CCD parser will land alongside the STAR/mmCIF reader in io::mmcif")
+pub fn parse_chem_comp(_cif_block: &str) -> crate::error::Result<ChemComp> {
+    Err(crate::error::StructureError::Unsupported {
+        feature: "native mmCIF CCD parser is planned for Step 4".to_owned(),
+    })
 }

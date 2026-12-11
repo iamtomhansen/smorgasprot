@@ -1,102 +1,128 @@
-//! PDBx/mmCIF (`.cif` / `.mmcif`) reader and writer.
+//! PDBx/mmCIF (`.cif` / `.mmcif`) lexer, zero-copy document layer, reader, and writer.
 //!
 //! ## Summary
-//! Parses PDBx/mmCIF text into a [`Structure`] ([`read_mmcif`]), including native parsing of
-//! deposited secondary-structure loops (`_struct_conf` and `_struct_sheet_range`).
+//! Facade for all PDBx/mmCIF I/O:
+//! - [`lexer`] — zero-copy STAR / CIF 1.1 tokenizer with [`crate::error::Span`] tracking.
+//! - [`document`] — lossless [`CifDocument`] / [`CifBlock`] / [`CifCategory`] tables with
+//!   zero-allocation filtered scanning for high-throughput metadata queries.
+//! - [`read_mmcif`] / [`read_mmcif_with`] — parses mmCIF text into a [`Structure`].
+//! - [`parse_deposited_sec_struct`] — extracts `_struct_conf` and `_struct_sheet_range` spans via
+//!   [`CifDocument`].
 //!
 //! ## Considerations
-//! Coordinates and basic metadata currently delegate to the temporary `pdbtbx` bridge while the
-//! native STAR/mmCIF tokenizer and table reader are developed.
+//! Coordinate/topology assembly currently delegates to `io::pdbtbx_bridge` (when `atoms` are
+//! requested and `pdbtbx-backend` is enabled) while `io::mmcif::reader` (Step 2) is built on top
+//! of [`document`]. Metadata-only reads already run purely through [`CifDocument::parse_filtered`]
+//! with zero `pdbtbx` involvement.
 //!
 //! ## References
 //! - Official PDBx/mmCIF dictionary: https://mmcif.wwpdb.org/pdbx-mmcif-home-page.html
 //!
 //! ## TODO
-//! - Implement a spec-compliant STAR/mmCIF tokenizer (single/double quotes, `;`-delimited
-//!   multiline fields, `#` comments, `?`/`.` nulls, arbitrary column order).
-//! - Parse `_atom_site` (preserving both `label_*` and `auth_*`, `label_alt_id`,
-//!   `pdbx_PDB_model_num`, `pdbx_formal_charge`), `_struct_conn` (including `ptnr*_symmetry`),
-//!   `_entity*`, `_cell`, `_symmetry`, `_atom_sites.fract_transf_*`, `_pdbx_struct_assembly*`,
-//!   `_pdbx_struct_oper_list`, and inline `_chem_comp_*` blocks.
-//! - Implement [`write_mmcif`] for round-trip mmCIF export.
+//! - Add `io::mmcif::reader` (Step 2) to populate `Structure` natively from `CifDocument`
+//!   (`_atom_site`, `_struct_conn`, `_entity*`, `_cell`, `_symmetry`, `_pdbx_struct_assembly*`,
+//!   `_ma_qa_metric_local`, inline `_chem_comp_*`) and remove `pdbtbx_bridge`.
+//! - Add `io::mmcif::writer` (Step 4) for round-trip mmCIF export.
 
-use crate::io::StructureFormat;
+pub mod document;
+pub mod lexer;
+
+pub use document::{CifBlock, CifCategory, CifDocument, CifRow, CifValue};
+
+use crate::error::{Result, Strictness, StructureError};
+use crate::io::{ReadOptions, StructureFormat, structure_name};
 use crate::model::{ChainName, DepositedSecStruct, DepositedSecStructKind, HelixClass, Structure};
 
-/// Parses PDBx/mmCIF text into a [`Structure`].
-pub fn read_mmcif(name: &str, text: &str) -> Result<Structure, String> {
+/// Parses PDBx/mmCIF text into a [`Structure`] with default [`ReadOptions`].
+pub fn read_mmcif(name: &str, text: &str) -> Result<Structure> {
+    read_mmcif_with(name, text, &ReadOptions::default())
+}
+
+/// Parses PDBx/mmCIF text into a [`Structure`] with custom [`ReadOptions`].
+pub fn read_mmcif_with(name: &str, text: &str, options: &ReadOptions) -> Result<Structure> {
+    // 1. Metadata-only fast path: skip pdbtbx completely when coordinates are not requested.
+    if !options.sections.atoms {
+        let mut structure = Structure { name: structure_name(name), ..Structure::default() };
+        if options.sections.secondary_structure {
+            structure.deposited_sec_struct =
+                parse_deposited_sec_struct(name, text, options.strictness)?;
+        }
+        return Ok(structure);
+    }
+
+    // 2. Temporary coordinate backend while native `io::mmcif::reader` is built in Step 2.
     #[cfg(feature = "pdbtbx-backend")]
     {
         let mut structure =
-            crate::io::pdbtbx_bridge::parse_via_pdbtbx(name, text, StructureFormat::Mmcif)?;
-        structure.deposited_sec_struct = parse_deposited_sec_struct(text);
+            crate::io::pdbtbx_bridge::parse_via_pdbtbx(name, text, StructureFormat::Mmcif, options)?;
+        if options.sections.secondary_structure {
+            structure.deposited_sec_struct =
+                parse_deposited_sec_struct(name, text, options.strictness)?;
+        }
         Ok(structure)
     }
 
     #[cfg(not(feature = "pdbtbx-backend"))]
     {
-        let _ = (name, text, StructureFormat::Mmcif);
-        Err("Native mmCIF parser not yet implemented (enable `pdbtbx-backend`)".to_owned())
+        let _ = (name, text, StructureFormat::Mmcif, options);
+        Err(StructureError::Unsupported {
+            feature: "native mmCIF coordinate reader not yet implemented (enable `pdbtbx-backend`)"
+                .to_owned(),
+        })
     }
 }
 
 /// Placeholder: serializes `structure` as PDBx/mmCIF text.
-pub fn write_mmcif(_structure: &Structure) -> Result<String, String> {
-    todo!("mmCIF writer is planned for v0.4")
+pub fn write_mmcif(_structure: &Structure) -> Result<String> {
+    Err(StructureError::Unsupported { feature: "mmCIF writer is planned for Step 4".to_owned() })
 }
 
-/// Reads `_struct_conf` and `_struct_sheet_range` loops into [`DepositedSecStruct`] spans.
-pub fn parse_deposited_sec_struct(text: &str) -> Vec<DepositedSecStruct> {
+/// Reads `_struct_conf` and `_struct_sheet_range` categories via [`CifDocument::parse_filtered`]
+/// into [`DepositedSecStruct`] spans.
+pub fn parse_deposited_sec_struct(
+    name: &str,
+    text: &str,
+    strictness: Strictness,
+) -> Result<Vec<DepositedSecStruct>> {
+    let doc = CifDocument::parse_filtered(name, text, strictness, |cat| {
+        cat.eq_ignore_ascii_case("struct_conf") || cat.eq_ignore_ascii_case("struct_sheet_range")
+    })?;
+    let Some(block) = doc.first_block() else {
+        return Ok(Vec::new());
+    };
+    Ok(extract_sec_struct_from_block(block))
+}
+
+/// Extracts [`DepositedSecStruct`] spans from an already-parsed [`CifBlock`].
+pub fn extract_sec_struct_from_block(block: &CifBlock<'_>) -> Vec<DepositedSecStruct> {
     let mut spans = Vec::new();
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.trim() != "loop_" {
-            continue;
-        }
-
-        let mut headers = Vec::new();
-        while let Some(header) = lines.next_if(|l| l.trim_start().starts_with('_')) {
-            headers.push(header.trim());
-        }
-
-        let is_sheet = headers.iter().any(|h| h.starts_with("_struct_sheet_range."));
-        let prefix = if is_sheet {
-            "_struct_sheet_range."
-        } else if headers.iter().any(|h| h.starts_with("_struct_conf.")) {
-            "_struct_conf."
-        } else {
+    for (cat_name, is_sheet) in [("struct_conf", false), ("struct_sheet_range", true)] {
+        let Some(cat) = block.category(cat_name) else {
             continue;
         };
-        let column = |name: &str| headers.iter().position(|h| h.strip_prefix(prefix) == Some(name));
-
         let (Some(chain_col), Some(beg_col), Some(end_col)) = (
-            column("beg_auth_asym_id").or_else(|| column("beg_label_asym_id")),
-            column("beg_auth_seq_id").or_else(|| column("beg_label_seq_id")),
-            column("end_auth_seq_id").or_else(|| column("end_label_seq_id")),
+            cat.col_index("beg_auth_asym_id").or_else(|| cat.col_index("beg_label_asym_id")),
+            cat.col_index("beg_auth_seq_id").or_else(|| cat.col_index("beg_label_seq_id")),
+            cat.col_index("end_auth_seq_id").or_else(|| cat.col_index("end_label_seq_id")),
         ) else {
             continue;
         };
-        let type_col = column("conf_type_id");
+        let type_col = cat.col_index("conf_type_id");
 
-        while let Some(row) = lines.next_if(|l| {
-            let l = l.trim();
-            !(l.is_empty() || l.starts_with('#') || l.starts_with('_') || l.starts_with("loop_"))
-        }) {
-            let tokens = tokenize_cif_row(row.trim());
+        for row in cat.rows() {
             let kind = if is_sheet {
                 Some(DepositedSecStructKind::Sheet)
             } else {
-                type_col.and_then(|col| tokens.get(col)).and_then(|t| parse_conf_type(t))
+                type_col.and_then(|c| row.str(c)).and_then(parse_conf_type)
             };
-
             if let (Some(kind), Some(chain), Some(Ok(start)), Some(Ok(end))) = (
                 kind,
-                tokens.get(chain_col),
-                tokens.get(beg_col).map(|t| t.parse::<i32>()),
-                tokens.get(end_col).map(|t| t.parse::<i32>()),
+                row.str(chain_col),
+                row.parse::<i32>(beg_col),
+                row.parse::<i32>(end_col),
             ) {
                 spans.push(DepositedSecStruct {
-                    chain_id: ChainName::new(*chain),
+                    chain_id: ChainName::new(chain),
                     start_seq: start.min(end),
                     end_seq: start.max(end),
                     kind,
@@ -105,40 +131,6 @@ pub fn parse_deposited_sec_struct(text: &str) -> Vec<DepositedSecStruct> {
         }
     }
     spans
-}
-
-/// Splits one single-line mmCIF loop row into whitespace-separated, optionally quoted tokens.
-fn tokenize_cif_row(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        if bytes[i] == b'\'' || bytes[i] == b'"' {
-            let quote = bytes[i];
-            i += 1;
-            let start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            out.push(&line[start..i]);
-            if i < bytes.len() {
-                i += 1;
-            }
-        } else {
-            let start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            out.push(&line[start..i]);
-        }
-    }
-    out
 }
 
 /// Interprets an mmCIF `_struct_conf.conf_type_id`.

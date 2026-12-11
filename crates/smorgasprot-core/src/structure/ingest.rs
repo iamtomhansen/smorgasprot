@@ -38,8 +38,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use smorgasprot_structure::{
-    ConnectionKind, Structure as RawStructure, read_bytes};
-pub use smorgasprot_structure::{StructureFormat, decode_text as decode_structure_text};
+    ConnectionKind, Structure as RawStructure, decode_text, read_bytes,
+};
+pub use smorgasprot_structure::StructureFormat;
 
 use crate::chemistry::amino_acids::{ElementExt, ResidueKind};
 use crate::contacts::covalent::{BondParams, compute_bonds_geometric};
@@ -49,6 +50,11 @@ use crate::structure::{
     AtomIdx, AtomRecord, BackboneTorsions, Bond, BondKind, BondOrder, ChainIdx, ChainRecord,
     ResidueIdx, ResidueRecord, SecStruct, SidechainTorsions, Structure,
 };
+
+/// Decodes raw structure bytes (plain UTF-8 or gzipped) into UTF-8 text.
+pub fn decode_structure_text(name: &str, bytes: &[u8]) -> Result<String, String> {
+    decode_text(name, bytes).map_err(|e| e.to_string())
+}
 
 /// Reads a structure file then passes it into [`load_structure_from_bytes`] for parsing. Upon
 /// loading, creates bond topology, computes torsions, and assigns secondary structure. Returns a
@@ -74,7 +80,7 @@ pub fn load_structure_from_bytes(
     dssp: &DsspParams,
 ) -> Result<Structure, String> {
     // 1. Parse raw structure via `smorgasprot-structure` (opinion-free, lossless).
-    let raw = read_bytes(name, bytes)?;
+    let raw = read_bytes(name, bytes).map_err(|e| e.to_string())?;
 
     // 2. Convert the first frame into core's heavy-atom analysis `Structure`, tracking the
     //    raw-to-core atom index map for explicit connection translation.

@@ -22,7 +22,8 @@ use glam::DVec3;
 
 use crate::crystal::{CrystalInfo, SpaceGroup, SymmetryCode, UnitCell};
 use crate::element::Element;
-use crate::io::{StructureFormat, structure_name};
+use crate::error::{Result, StructureError};
+use crate::io::{ReadOptions, StructureFormat, structure_name};
 use crate::model::{
     Atom, AtomIdx, BfactorKind, BondOrder, Chain, ChainIdx, ChainName, ConnectionKind,
     DepositedConnection, Frame, Residue, ResidueIdx, Structure,
@@ -40,7 +41,8 @@ pub(crate) fn parse_via_pdbtbx(
     name: &str,
     text: &str,
     format: StructureFormat,
-) -> Result<Structure, String> {
+    options: &ReadOptions,
+) -> Result<Structure> {
     // 1. Parse raw text using pdbtbx.
     let pdb_format = match format {
         StructureFormat::Pdb => pdbtbx::Format::Pdb,
@@ -49,11 +51,15 @@ pub(crate) fn parse_via_pdbtbx(
     let (pdb, _errors) = pdbtbx::ReadOptions::default()
         .set_format(pdb_format)
         .read_raw(std::io::BufReader::new(text.as_bytes()))
-        .map_err(|errs| format!("Failed to open {name}: {}", summarize_errors(&errs)))?;
+        .map_err(|errs| StructureError::Backend {
+            name: name.to_owned(),
+            message: summarize_errors(&errs),
+        })?;
 
     // 2. Build topology and frame 0 from the first model (retaining all atoms losslessly).
     let mut models = pdb.models();
-    let first_model = models.next().ok_or_else(|| format!("No models found in {name}"))?;
+    let first_model =
+        models.next().ok_or_else(|| StructureError::EmptyStructure { name: name.to_owned() })?;
 
     let mut chains = Vec::new();
     let mut residues = Vec::new();
@@ -129,15 +135,23 @@ pub(crate) fn parse_via_pdbtbx(
         }
     }
 
-    // 3. Extract crystallographic unit cell and space group if present.
-    let unit_cell = pdb.unit_cell.as_ref().map(|uc| {
-        UnitCell::new(uc.a(), uc.b(), uc.c(), uc.alpha(), uc.beta(), uc.gamma())
-    });
-    let space_group = pdb.symmetry.as_ref().map(|sym| SpaceGroup {
-        hm_symbol: sym.herman_mauguin_symbol().to_owned(),
-        it_number: Some(sym.index() as u16),
-        hall_symbol: Some(sym.hall_symbol().to_owned()),
-    });
+    // 3. Extract crystallographic unit cell and space group if requested and present.
+    let unit_cell = if options.sections.crystal {
+        pdb.unit_cell.as_ref().map(|uc| {
+            UnitCell::new(uc.a(), uc.b(), uc.c(), uc.alpha(), uc.beta(), uc.gamma())
+        })
+    } else {
+        None
+    };
+    let space_group = if options.sections.crystal {
+        pdb.symmetry.as_ref().map(|sym| SpaceGroup {
+            hm_symbol: sym.herman_mauguin_symbol().to_owned(),
+            it_number: Some(sym.index() as u16),
+            hall_symbol: Some(sym.hall_symbol().to_owned()),
+        })
+    } else {
+        None
+    };
     let crystal = (unit_cell.is_some() || space_group.is_some()).then_some(CrystalInfo {
         unit_cell,
         space_group,
@@ -146,18 +160,26 @@ pub(crate) fn parse_via_pdbtbx(
         ncs_ops: Vec::new(),
     });
 
-    // 4. Assemble frame 0 plus any additional models with matching atom count.
-    let mut frames = vec![Frame {
-        model_num: first_model.serial_number() as i32,
-        coords,
-        b_factors,
-        b_factor_kind: BfactorKind::IsotropicB,
-        occupancies,
-        unit_cell,
-        time_ps: None,
-    }];
+    // 4. Assemble frame 0 plus any additional models up to `options.max_models`.
+    let mut frames = Vec::new();
+    if options.max_models != Some(0) {
+        frames.push(Frame {
+            model_num: first_model.serial_number() as i32,
+            coords,
+            b_factors,
+            b_factor_kind: BfactorKind::IsotropicB,
+            occupancies,
+            unit_cell,
+            time_ps: None,
+        });
+    }
     let atom_count = atoms.len();
     for model in models {
+        if let Some(limit) = options.max_models
+            && frames.len() >= limit
+        {
+            break;
+        }
         let mut m_coords = Vec::with_capacity(atom_count);
         let mut m_bfactors = Vec::with_capacity(atom_count);
         let mut m_occ = Vec::with_capacity(atom_count);
@@ -179,30 +201,36 @@ pub(crate) fn parse_via_pdbtbx(
         }
     }
 
-    // 5. Translate explicit bonds parsed by pdbtbx into deposited connections.
-    let serial_to_idx: HashMap<usize, AtomIdx> = atoms.iter().map(|a| (a.serial, a.idx)).collect();
-    let deposited_connections = pdb
-        .bonds()
-        .filter_map(|(atom_a, atom_b, kind)| {
-            let a = *serial_to_idx.get(&atom_a.serial_number())?;
-            let b = *serial_to_idx.get(&atom_b.serial_number())?;
-            let (conn_kind, order) = match kind {
-                pdbtbx::Bond::Disulfide => (ConnectionKind::Disulfide, Some(BondOrder::Single)),
-                pdbtbx::Bond::Covalent => (ConnectionKind::Covalent, Some(BondOrder::Single)),
-                pdbtbx::Bond::Hydrogen => (ConnectionKind::Hydrogen, None),
-                other => (ConnectionKind::Other(format!("{other:?}")), None),
-            };
-            Some(DepositedConnection {
-                a,
-                b,
-                kind: conn_kind,
-                sym_a: SymmetryCode::IDENTITY,
-                sym_b: SymmetryCode::IDENTITY,
-                order,
-                dist_a: None,
+    // 5. Translate explicit bonds parsed by pdbtbx into deposited connections if requested.
+    let deposited_connections = if options.sections.connections {
+        let serial_to_idx: HashMap<usize, AtomIdx> =
+            atoms.iter().map(|a| (a.serial, a.idx)).collect();
+        pdb.bonds()
+            .filter_map(|(atom_a, atom_b, kind)| {
+                let a = *serial_to_idx.get(&atom_a.serial_number())?;
+                let b = *serial_to_idx.get(&atom_b.serial_number())?;
+                let (conn_kind, order) = match kind {
+                    pdbtbx::Bond::Disulfide => {
+                        (ConnectionKind::Disulfide, Some(BondOrder::Single))
+                    }
+                    pdbtbx::Bond::Covalent => (ConnectionKind::Covalent, Some(BondOrder::Single)),
+                    pdbtbx::Bond::Hydrogen => (ConnectionKind::Hydrogen, None),
+                    other => (ConnectionKind::Other(format!("{other:?}")), None),
+                };
+                Some(DepositedConnection {
+                    a,
+                    b,
+                    kind: conn_kind,
+                    sym_a: SymmetryCode::IDENTITY,
+                    sym_b: SymmetryCode::IDENTITY,
+                    order,
+                    dist_a: None,
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     Ok(Structure {
         name: structure_name(name),
